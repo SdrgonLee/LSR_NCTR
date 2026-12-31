@@ -574,6 +574,9 @@ class NctrHub:
     async def async_select_bath(self) -> None:
         def apply(s: DeviceState) -> None:
             s.overlay, s.power_on = m.OVERLAY_BATH, True
+            # Observed on NCTR-60WIFI: the bath command also sets the hot water
+            # target to 60 (the value carried in the bath body).
+            s.hot_water_target = 0x3C
 
         await self._command(m.MID_BATH, m.bath_body(), apply)
 

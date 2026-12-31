@@ -327,6 +327,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.hub.state.overlay, "bath")
         self.assertIs(self.hub.state.power_on, True)
+        # Observed on NCTR-60WIFI: bath sets the hot water target to 60.
+        self.assertEqual(self.hub.state.hot_water_target, 60)
 
         await self.run_command(
             self.hub.async_select_away(), mid=0x0106, body=bytes.fromhex("010200000000")
@@ -337,7 +339,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         await self.run_command(
             self.hub.async_select_hot_water_only(),
             mid=0x0114,
-            body=bytes.fromhex("000000002d00"),
+            body=bytes.fromhex("000000003c00"),  # current hot water target is 60
         )
         self.assertEqual(self.hub.state.overlay, "hot_water_only")
         self.assertIs(self.hub.state.power_on, True)
