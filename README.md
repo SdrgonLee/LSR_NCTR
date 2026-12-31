@@ -1,0 +1,80 @@
+# LSR_NCTR — 귀뚜라미 NCTR-60WIFI 로컬 제어
+
+귀뚜라미 NCTR-60WIFI 실내온도조절기를 제조사 클라우드 없이 Home Assistant에서 로컬 제어하기 위한 프로젝트다. 개발 환경은 Twin Alpha N-16H 보일러 + NCTR-60WIFI(기존 NCTR-50N)다.
+
+## 현재 상태 (2026-12-31)
+
+- NCTR-60WIFI는 구매 후 **설치·앱 연동 전**이며, 실기 통신은 아직 한 번도 관찰하지 않았다.
+- 이 저장소에는 조사 문서, 검증 계획, Home Assistant 비의존 프로토콜 코어, PC용 수신 전용 관찰 도구와 프로비저닝 도구가 있다.
+- HA 커스텀 통합(`manifest.json`, config flow, 엔티티, TCP hub)은 **아직 없다**. HA 라이브 설정 변경·재시작·실기기 접촉은 하지 않았다.
+- **아직 HA/HACS에서 설치할 수 없다.** `custom_components/nctr60wifi`에 `manifest.json`이 없어 Home Assistant가 통합으로 로드하지 않는다. V3(프로토콜 검증) 통과 후 V4에서 HA 계층을 추가한다.
+- NCTR-60WIFI 프로토콜은 참고 프로젝트 `Local_nctr200`(NCTR-200 실측)과 공유 앱 분석에 근거한 **가설**이다. `docs/verification-plan.md`의 V2·V3 관찰로 확인하기 전에는 맞다고 가정하지 않는다.
+- **배치 결정**: 조절기는 별도 IoT 대역이 아니라 HA·관찰서버와 같은 2.4GHz LAN에 연결한다. 서브넷 간 라우팅·방화벽 규칙 없이 조절기→HA/관찰서버 TCP 20000 경로가 성립한다.
+
+## 핵심 판단
+
+| 항목 | 결론 | 근거 |
+|---|---|---|
+| 프로토콜 계보 | 같은 계열일 가능성은 있으나 미확인 | 같은 Standalone 앱이 NCTR 60-WiFi를 지원, 설정 AP `krb_set` 공유. 그러나 TCP 프레이밍·`0001` 길이·`01FF` 103B·keepalive·명령 본문은 NCTR-200에서만 실측됨 |
+| 아키텍처 | **HA 커스텀 통합 + PC 독립 프로비저닝·관찰 도구** (애드온 없음) | HAOS 호스트는 유선 LAN, 조절기는 TCP 클라이언트, 프로비저닝은 2.4GHz `krb_set` AP 접속이 필요. 조절기는 HA와 같은 2.4GHz LAN에 배치. `docs/architecture.md` |
+| 검증 순서 | 수신 관찰 → 최소 응답(ACK) → 상태 읽기 → 명령별 승인 시험 → HA 적용 | 제어 명령은 프로토콜과 상태 해석이 검증된 뒤 명령별로 승인받아 시험 |
+| 복구 수단 | 공식 앱으로 Wi-Fi 재설정 시 제조사 서버 주소로 원복 | NCTR-200에서 확인된 동작. NCTR-60WIFI에서도 V2에서 확인 |
+
+## 저장소 구조
+
+```text
+LSR_NCTR/
+├─ README.md
+├─ docs/
+│  ├─ protocol.md           # 프로토콜 기준값(NCTR-200)과 NCTR-60WIFI 미확인 항목(U1~U14)
+│  ├─ verification-plan.md  # V0~V6 실기 검증 절차, 승인 게이트, 통과·중단 기준, 복구
+│  ├─ architecture.md       # 아키텍처 후보 비교와 권장안, 모듈 경계
+│  └─ device-checklist.md   # 사용자가 준비할 것과 당일 절차
+├─ custom_components/nctr60wifi/   # HA 비의존 프로토콜 코어 (아직 HA 통합 아님)
+│  ├─ protocol.py           # 프레임 인코딩·스트림 디코더, 시간 응답 본문
+│  ├─ profiles.py           # NCTR-200 기준 프로필 / NCTR-60WIFI 미검증 후보 프로필
+│  ├─ messages.py           # 메시지 ID, 상태 보고 해석, 명령 본문 생성
+│  ├─ provision.py          # krb_set AT 명령 계획 생성·검증, 단발 UDP 전송
+│  └─ observer.py           # 수신 전용 TCP 관찰자(JSONL, 식별자 비식별화)
+├─ tools/
+│  ├─ observe.py            # 관찰자 CLI
+│  └─ provision.py          # 프로비저닝 CLI (SEND 확인 + 192.168.200.0/24 확인 필수)
+└─ tests/                   # 표준 라이브러리 unittest (모의·루프백만, 실기 접속 없음)
+```
+
+`custom_components/nctr60wifi`에는 의도적으로 `manifest.json`이 없다. Home Assistant가 로드할 수 없는 상태이며, V3 통과 후 V4에서 HA 계층을 추가한다.
+
+## 개발
+
+Python 3.11 이상, 표준 라이브러리만 사용한다.
+
+```powershell
+python -m unittest discover -s tests -t . -v
+python tools/observe.py --help
+python tools/provision.py --help
+```
+
+- `tools/observe.py`는 기본적으로 모든 응답(ACK 포함)을 보내지 않는 수신 전용이다. 로그는 `captures/`에 남으며 Git에서 제외된다.
+- `tools/provision.py`는 실제 전송 시 `192.168.200.0/24` 대역의 PC 주소를 확인하고, 마스킹된 계획을 보여 준 뒤 `SEND`를 입력해야만 UDP 데이터그램을 한 번 보낸다. Wi-Fi 암호는 콘솔 입력만 받고 저장하지 않는다. 현재까지 실기 대상으로 실행하지 않았다.
+
+## 안전·보안 규칙
+
+- 실기기 제어, 프로비저닝 전송, HA 라이브 설정 변경, HA 재시작은 **명시적 승인 후에만** 한다.
+- Wi-Fi 비밀번호, 앱 계정, 클라우드 토큰, 조절기 노드 ID·MAC, 4자리 등록 코드를 파일·로그·채팅·스크린샷에 남기지 않는다. Wi-Fi 암호는 명령줄 인자로 받지 않는다.
+- 수신 관찰 로그는 토큰을 연결별 가명(`t1`, `t2`…)으로 바꾸고, `0000`/`0001` 본문은 길이만 기록한다. 그래도 `captures/`와 PCAP은 사설 자료로 취급하고 원본을 공유하지 않는다.
+- 검증 중 문제가 생기면 공식 앱으로 Wi-Fi를 다시 설정해 제조사 서버 주소로 되돌린다. 세부 절차는 `docs/verification-plan.md` 10절.
+
+## 문서
+
+- [docs/protocol.md](docs/protocol.md) — 무엇이 확인됐고 무엇이 아직 가설인지
+- [docs/verification-plan.md](docs/verification-plan.md) — 실기 검증 절차와 승인 게이트
+- [docs/architecture.md](docs/architecture.md) — 아키텍처 비교, 권장안, 모듈 경계
+- [docs/device-checklist.md](docs/device-checklist.md) — 사용자 준비물과 체크리스트
+
+## 참고 자료
+
+- [blazepsyki/Local_nctr200](https://github.com/blazepsyki/Local_nctr200) (MIT) — NCTR-200 비공식 HA 통합 0.5.1과 연구 자료. NCTR-200 한 대·L20-15HFN 실측이며, README에 실제 조절기로 통합 자체는 시험 전이라고 명시
+  - `research/docs/NCTR200_Message_Reference.md`, `NCTR200_Self_Provisioning.md`, `NCTR200_Test_Log.md`
+- 선행 조사 메모: NCTR-60WIFI/NCTR-200 비교 정리(비공개)
+- [NCTR-60 WiFi 공식 사용설명서](https://krb.co.kr/?module=file&act=procFileDownload&file_srl=18004&sid=1ac16165ca1bdce1ca264d85a78506f2&module_srl=7160)
+- [귀뚜라미보일러 IoT 매니저 — Google Play](https://play.google.com/store/apps/details?id=kr.openfloor.kituramiplatform.standalone&hl=ko)

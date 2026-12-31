@@ -1,0 +1,19 @@
+# Field captures and logs (may contain LAN identifiers or device data)
+captures/
+*.pcap
+*.pcapng
+provision-records/
+
+# Secrets / local environment
+.env
+*.secret
+secrets*.yaml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.local/
+.pytest_cache/
+.ruff_cache/
