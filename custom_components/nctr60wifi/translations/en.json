@@ -1,0 +1,97 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "NCTR-60WIFI local server",
+        "description": "Home Assistant starts listening for the controller once you submit. The controller does not need to be connected yet.\n\nNext, point the controller at this server with the PC provisioning tool: server `{server}`, port {port}. Set the controller's 2.4 GHz Wi-Fi in the same LAN as Home Assistant. See the README and docs/verification-plan.md.\n\nThis release is read-only: it shows state sensors and does not send control commands.",
+        "data": {
+          "allowed_client": "Allowed client (optional)",
+          "port": "Port",
+          "host": "Listen address"
+        },
+        "data_description": {
+          "allowed_client": "Accept connections only from this IP or network. Filled with Home Assistant's LAN; leave empty to accept any.",
+          "port": "TCP port the controller connects to (20000 by default).",
+          "host": "0.0.0.0 listens on every interface."
+        }
+      }
+    },
+    "error": {
+      "invalid_client": "Enter an IP address or a network such as 192.168.0.0/24.",
+      "invalid_host": "Enter an IPv4 address.",
+      "port_in_use": "This port is in use by another program. Stop it first."
+    },
+    "abort": {
+      "single_instance_allowed": "Only one NCTR-60WIFI controller is supported."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "NCTR-60WIFI server settings",
+        "data": {
+          "allowed_client": "Allowed client (optional)",
+          "port": "Port",
+          "host": "Listen address"
+        },
+        "data_description": {
+          "allowed_client": "Accept connections only from this IP or network. Leave empty to accept any.",
+          "port": "TCP port the controller connects to (20000 by default).",
+          "host": "0.0.0.0 listens on every interface."
+        }
+      }
+    },
+    "error": {
+      "invalid_client": "Enter an IP address or a network such as 192.168.0.0/24.",
+      "invalid_host": "Enter an IPv4 address.",
+      "port_in_use": "This port is in use by another program. Stop it first."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connection": {
+        "name": "Connection"
+      }
+    },
+    "sensor": {
+      "room_current": {
+        "name": "Room temperature"
+      },
+      "room_target": {
+        "name": "Room target temperature"
+      },
+      "ondol_target": {
+        "name": "Ondol target temperature"
+      },
+      "hot_water_target": {
+        "name": "Hot water target temperature"
+      },
+      "heating_water_current": {
+        "name": "Heating water temperature"
+      },
+      "mode": {
+        "name": "Mode",
+        "state": {
+          "room": "Room heating",
+          "ondol": "Ondol",
+          "reservation": "Reservation",
+          "away": "Away",
+          "bath": "Bath",
+          "hot_water_only": "Hot water only",
+          "off": "Off"
+        }
+      },
+      "status_flags": {
+        "name": "Status flags"
+      },
+      "last_report": {
+        "name": "Last state report"
+      }
+    }
+  },
+  "exceptions": {
+    "port_unavailable": {
+      "message": "Cannot listen on port {port}: {error}"
+    }
+  }
+}

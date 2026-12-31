@@ -1,0 +1,15 @@
+{
+  "domain": "nctr60wifi",
+  "name": "NCTR-60WIFI Local",
+  "categories": ["climate.thermostats_heating"],
+  "codeowners": ["@SdrgonLee"],
+  "config_flow": true,
+  "dependencies": ["network"],
+  "documentation": "https://github.com/SdrgonLee/LSR_NCTR",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/SdrgonLee/LSR_NCTR/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

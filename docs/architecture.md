@@ -1,13 +1,13 @@
 # 아키텍처 결정 — NCTR-60WIFI 로컬 제어
 
-상태: **제안(구현 전)**. 기준일: 2026-12-31.
+상태: **V4 읽기 전용 HA 통합 구현·오프라인 HA Core 2026.12.3 시험 완료. 라이브 HA 배포는 G3 승인 후.** 기준일: 2026-12-31.
 
 ## 1. 상황
 
 - 귀뚜라미 NCTR-60WIFI는 Wi-Fi 조절기이며, NCTR-200 계열과 마찬가지로 **조절기가 서버로 TCP 접속하는 클라이언트**일 가능성이 높다. 참고 통합은 HA 안에 TCP 서버(20000)를 열고, 조절기가 HA로 접속하게 해서 상태를 받는다(`local_push`).
 - HA는 HAOS 베어메탈(유선 LAN)이다. 조절기를 로컬 서버로 돌리려면 설정 AP `krb_set`(2.4GHz, `192.168.200.1`, DHCP 없음)에 접속해 UDP/AT 명령을 보내야 한다. HA 호스트가 이 AP에 직접 붙기 어렵다(무선 어댑터·호스트 네트워크 관리 필요).
 - **배치 결정**: 조절기는 별도 IoT 대역이 아니라 **HA·관찰서버와 같은 2.4GHz LAN**에 연결한다. 조절기가 TCP 클라이언트로서 같은 서브넷의 HA/PC에 접속하므로 서브넷 간 라우팅·방화벽 규칙이 필요 없고, IoT 대역 배치에서 추가로 확인해야 할 SSID 제약·커버리지·포워딩 조건도 피할 수 있다.
-- 조절기는 1대, 목표는 로컬 제어이며 클라우드 의존을 최소화한다. 프로토콜은 아직 NCTR-60WIFI에서 미검증이라, 검증 도구와 최종 통합이 같은 프로토콜 정의를 공유하는 것이 중요하다.
+- 조절기는 1대, 목표는 로컬 제어이며 클라우드 의존을 최소화한다. NCTR-60WIFI 프로토콜은 V2·V3에서 일부를 확인했고 나머지는 아직 미검증이라, 검증 도구와 최종 통합이 같은 프로토콜 정의를 공유하는 것이 중요하다.
 
 ## 2. 후보 비교
 
@@ -47,44 +47,46 @@
 
 ```text
 custom_components/nctr60wifi/
-├─ protocol.py   # 순수 바이트: 프레임 인코딩/스트림 디코더, 시간 응답 본문·프레임 (I/O 없음)
-├─ profiles.py   # 모델별 선언 데이터: NCTR200_REFERENCE(참고 실측) / NCTR60WIFI_CANDIDATE(미검증 가설)
-├─ messages.py   # 메시지 ID, 프로필 기반 01FF 파싱, 명령 본문 생성·검증 (I/O 없음)
-├─ provision.py  # 설정 AP 프로비저닝 계획(검증·마스킹·페이로드) + 단발 UDP 전송 함수
-├─ observer.py   # 수신 전용 TCP 관찰자(JSONL 비식별 로그)
-├─ responder.py  # V3 최소 응답기: ACK + 0003 시간 응답, 0001은 프로파일별 응답 (제어 명령 없음)
-└─ [V4 예정] __init__.py, manifest.json, config_flow.py, hub.py, climate.py, sensor.py, ...
+├─ protocol.py   # 순수 바이트: 프레임 인코딩/스트림 디코더, 시간 응답 본문·프레임 (HA 비의존)
+├─ profiles.py   # 모델별 선언 데이터: NCTR200_REFERENCE / NCTR60WIFI_CANDIDATE (HA 비의존)
+├─ messages.py   # 메시지 ID, 프로필 기반 01FF 파싱, 명령 본문 생성·검증 (HA 비의존)
+├─ provision.py  # 설정 AP 프로비저닝 계획(검증·마스킹·페이로드) + 단발 UDP 전송 (HA 비의존)
+├─ observer.py   # 수신 전용 TCP 관찰자(JSONL 비식별 로그) (HA 비의존)
+├─ responder.py  # V3 최소 응답기: ACK + 0003 시간 응답, 0001은 프로파일별 응답 (HA 비의존)
+├─ hub.py        # V4 읽기 전용 TCP 서버·상태 추적 (HA 비의존)
+├─ addressing.py # HA LAN 주소·프로비저닝 대상 주소 계산 (HA)
+├─ config_flow.py, __init__.py, const.py, entity.py, sensor.py, binary_sensor.py, diagnostics.py (HA)
+└─ manifest.json, strings.json, translations/
 tools/
 ├─ observe.py    # 관찰자 CLI
 ├─ respond.py    # 최소 응답기 CLI
 └─ provision.py  # 프로비저닝 CLI (SEND 확인·설정 AP 대역 확인 필수, 암호 콘솔 입력만)
+tests/           # 표준 라이브러리 unittest (HA 비의존)
+tests_ha/        # 실제 Home Assistant Core 시험 (pytest, 선택)
 ```
 
 원칙:
 
-- **프로토콜 코어는 Home Assistant를 import하지 않는다.** 지금은 `manifest.json`이 없어 HA가 로드할 수 없고, 단위 시험과 standalone 도구가 그대로 사용한다.
+- **프로토콜 코어와 `hub.py`는 Home Assistant를 import하지 않는다.** `__init__.py`도 HA import를 함수 안에서 지연하므로, HA가 없는 PC의 standalone 도구가 같은 패키지를 그대로 사용한다.
 - **모델별 차이는 `ProtocolProfile`에 모은다.** `NCTR60WIFI_CANDIDATE`는 NCTR-200 값을 복사한 미검증 후보이며 `evidence="candidate"`, `saving_mode_supported=None`으로 표시한다. 실기 관찰로 확인된 값만 후보 프로필과 문서에 반영하고, NCTR-200 기준값은 참고용으로 보존한다.
 - **모르는 프레임은 버리지 말고 기록한다.** 관찰자는 길이·ID·본문(식별자 제외)을 남기고, 통합은 알 수 없는 이벤트도 ACK한 뒤 진단 카운터에 남기는 것을 목표로 한다(참고 통합과 같은 원칙).
 - **민감값 경계**: 프로비저닝 암호는 CLI 콘솔 입력만 받고 저장하지 않는다. 관찰 로그는 토큰을 가명화하고 `0000`/`0001` 본문을 남기지 않는다. `captures/`는 Git 제외.
 
-## 5. HA 통합 설계 초안 (V4/V5에서 구현, 현재 없음)
+## 5. HA 통합 구현 상태 (V4 읽기 전용 구현됨, V5 제어 예정)
 
-- **manifest**: `domain: nctr60wifi`, `integration_type: device`, `iot_class: local_push`, `config_flow: true`, `single_config_entry: true`, `dependencies: ["network"]`. 참고 통합처럼 조절기 1대.
-- **config flow**: 수신 주소(기본 `0.0.0.0`), 포트(기본 20000), 허용 클라이언트 CIDR(기본 HA LAN 대역, 조절기가 속한 같은 LAN 대역으로 좁힘). 프로비저닝에 넣을 서버 주소 `http://nas.<HA_IP>.nip.io`를 보여 준다. Wi-Fi 프로비저닝은 HA가 아니라 PC 도구로 안내한다.
-- **TCP hub** (V4는 읽기 전용, V5에서 명령 추가):
-  - 새 연결이 오면 이전 세션을 교체. 허용 대역 밖 연결 거부.
-  - `0001` 수신 시 프로파일별 응답(60WIFI는 빈 ACK; NCTR-200 참고는 시간 응답 Length 11), `0003` 수신 시 시간 응답.
-  - 장치 이벤트(`0100`~`01FE`, `01FF`)에 ACK. 모르는 이벤트도 ACK하고 기록.
-  - `01FF` 약 5분 주기와 이벤트로 상태 갱신. 15분 이상 보고가 없으면 사용 불가 처리(참고 통합 기준).
-  - 상태 재개(`0001` 없는 `01FF`), 침묵 연결 타임아웃.
-  - 명령은 잠금으로 직렬화, 한 번만 전송, 10초 ACK 타임아웃, 자동 재전송 없음. 전원 ON은 ACK 대신 모드 보고를 성공으로 처리. ACK 후 낙관적 상태 갱신 → 다음 `01FF`로 보정.
-- **엔티티(검증된 범위만)**:
-  - `climate`: 전원/모드(실내난방·온돌·예약·외출·목욕·온수전용, 절약은 확인 후), 현재온도, 희망온도(온돌 45~85, 그 외 10~45), 예약 정지/가동.
-  - `number`: 온수 온도(35~60), 필요 시 난방수 온도.
-  - `sensor`: 실내온도, 난방수 온도, 운전 모드, 진단(마지막 보고 등).
-  - `binary_sensor`: 연결(접속 + 상태 보고 신선도).
-  - `switch`/`select`: 대시보드용 보조 엔티티(필요 시).
-  - 서비스: `nctr60wifi.set_reservation`, 확인되면 `set_schedule`.
+**구현·시험 완료(2026-12-31)**
+- **manifest**: `domain: nctr60wifi`, `integration_type: device`, `iot_class: local_push`, `config_flow: true`, `single_config_entry: true`, `dependencies: ["network"]`, `version: 0.1.0`. 조절기 1대.
+- **config flow / options flow**: 수신 주소(기본 `0.0.0.0`), 포트(기본 20000), 허용 클라이언트 CIDR(HA LAN 기본값). 서버 주소 `http://nas.<HA_IP>.nip.io` 표시. 옵션 변경 시 서버 재시작. HA 내 Wi-Fi 프로비저닝은 넣지 않고 PC 도구로 안내한다.
+- **hub.py (읽기 전용)**: 새 연결로 기존 세션 교체, 허용 대역 밖 거부, `0001`에 빈 ACK, `0003`에 시간 응답, 이벤트(`0100`~`01FE`)·`01FF`에 ACK, 103B `01FF`를 후보 프로파일(오프셋 16/32/49 등)로 파싱, 이벤트 `0101`/`0102`/`0104`/`0106` 등 상태 반영, 알 수 없는 프레임 카운터, `01FF` 300초 주기를 전제로 900초 신선도, 침묵 180초·유휴 900초 타임아웃, 재개(`0001` 없는 `01FF`) 인정. **제어 명령을 보내는 코드 경로가 없다.**
+- **엔티티(읽기 전용)**: `sensor` 현재 실내온도·설정 실내온도·온돌 설정온도·온수 설정온도·난방수 온도·운전 모드(enum)·상태 플래그(진단, 기본 비활성)·마지막 상태 보고, `binary_sensor` 연결(진단, 접속·준비 상태와 통계 속성). 진단 다운로드 제공.
+- **시험**: HA Core 2026.12.3에서 config flow 검증·엔트리 생성/언로드·엔티티 상태 갱신·옵션 재로드 4개 시험 통과. 순수 코어 단위 시험 40개 통과.
+- **배포 상태**: 라이브 HA에는 아직 배포하지 않았다(G3 승인 후).
+
+**V5 예정(검증 후 구현)**
+- `climate`: 전원/모드(실내난방·온돌·예약·외출·목욕·온수전용, 절약은 확인 후), 현재온도, 희망온도, 예약 정지/가동.
+- `number`: 온수 온도(35~60), 필요 시 난방수 온도. `switch`/`select`: 대시보드용 보조 엔티티.
+- 서비스: `nctr60wifi.set_reservation`, 확인되면 `set_schedule`.
+- 명령은 잠금으로 직렬화, 한 번만 전송, 10초 ACK 타임아웃, 자동 재전송 없음. 전원 ON은 ACK 대신 모드 보고를 성공으로 처리. ACK 후 낙관적 상태 갱신 → 다음 `01FF`로 보정. 모든 명령은 명령별 실기 승인·검증 후 노출한다.
 - **범위 밖(초기)**: 다중 조절기, 즉시 상태 요청(NCTR-200에 없음), 가스 사용량 원격 조회(없음), HA 내 Wi-Fi 프로비저닝.
 
 ## 6. 위험과 완화

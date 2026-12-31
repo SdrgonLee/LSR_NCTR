@@ -1,0 +1,241 @@
+"""Read-only V4 integration on a real Home Assistant core."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import socket
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_HOST, CONF_PORT, STATE_UNAVAILABLE
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.nctr60wifi import addressing, config_flow
+from custom_components.nctr60wifi.const import CONF_ALLOWED_CLIENT, DOMAIN
+from custom_components.nctr60wifi.diagnostics import async_get_config_entry_diagnostics
+from custom_components.nctr60wifi.protocol import pack_frame
+
+LAN = ("192.168.0.10", "192.168.0.0/24")
+
+
+@pytest.fixture(autouse=True)
+def fixed_lan(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def lan(hass: HomeAssistant) -> tuple[str, str]:
+        return LAN
+
+    monkeypatch.setattr(addressing, "async_lan", lan)
+    monkeypatch.setattr(config_flow, "async_lan", lan)
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def make_state_body() -> bytes:
+    body = bytearray(103)
+    body[0] = 0x81  # room heating + powered on
+    body[10] = 43
+    body[14] = 50
+    body[16] = 23
+    body[32] = 22
+    body[49] = 40
+    return bytes(body)
+
+
+async def start_flow(hass: HomeAssistant, **overrides: object) -> dict:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert result["type"] is FlowResultType.FORM
+    data = {CONF_ALLOWED_CLIENT: "127.0.0.1", CONF_PORT: free_port(), CONF_HOST: "127.0.0.1"}
+    data.update(overrides)
+    return await hass.config_entries.flow.async_configure(result["flow_id"], data)  # type: ignore[return-value]
+
+
+async def set_up(hass: HomeAssistant):
+    result = await start_flow(hass)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    assert entry.state is ConfigEntryState.LOADED
+    hub = entry.runtime_data
+    reader, writer = await asyncio.open_connection("127.0.0.1", hub.bound_port)
+    return entry, hub, reader, writer
+
+
+def entity_id_for(hass: HomeAssistant, entry, platform: str, key: str) -> str | None:
+    registry = er.async_get(hass)
+    for entity in registry.entities.values():
+        if (
+            entity.platform == DOMAIN
+            and entity.config_entry_id == entry.entry_id
+            and entity.domain == platform
+            and entity.unique_id == f"{entry.entry_id}_{key}"
+        ):
+            return entity.entity_id
+    return None
+
+
+async def send_expect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, frame: bytes, expected: bytes) -> bytes:
+    writer.write(frame)
+    await writer.drain()
+    reply = await asyncio.wait_for(reader.readexactly(len(expected)), 1.0)
+    assert reply == expected
+    return reply
+
+
+async def test_flow_validates_input(hass: HomeAssistant) -> None:
+    result = await start_flow(hass, **{CONF_ALLOWED_CLIENT: "nope", CONF_HOST: "x"})
+    assert result["errors"] == {CONF_ALLOWED_CLIENT: "invalid_client", CONF_HOST: "invalid_host"}
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        result = await start_flow(hass, **{CONF_PORT: busy.getsockname()[1]})
+    assert result["errors"] == {CONF_PORT: "port_in_use"}
+
+
+async def test_form_suggests_lan_and_creates_entry(hass: HomeAssistant) -> None:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert result["description_placeholders"]["server"] == "http://nas.192.168.0.10.nip.io"
+    assert result["description_placeholders"]["port"] == "20000"
+    field = next(k for k in result["data_schema"].schema if k == CONF_ALLOWED_CLIENT)
+    assert field.description == {"suggested_value": LAN[1]}
+
+    # The allow-list is optional; leaving it out accepts any client.
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PORT: free_port(), CONF_HOST: "127.0.0.1"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_ALLOWED_CLIENT] == ""
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    hub = entry.runtime_data
+    assert hub.allowed is None
+    assert hub.provision_target()["server_url"] == "http://nas.127.0.0.1.nip.io"
+    connection_id = entity_id_for(hass, entry, "binary_sensor", "connection")
+    assert connection_id is not None
+    attributes = hass.states.get(connection_id).attributes
+    assert attributes["provision_server"] == "http://nas.127.0.0.1.nip.io"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    with pytest.raises(OSError):
+        await asyncio.open_connection("127.0.0.1", hub.port)
+
+
+async def test_entities_follow_controller_and_no_commands_are_sent(hass: HomeAssistant) -> None:
+    entry, hub, reader, writer = await set_up(hass)
+    try:
+        assert hass.states.get(entity_id_for(hass, entry, "sensor", "room_current")).state == STATE_UNAVAILABLE
+        assert hass.states.get(entity_id_for(hass, entry, "binary_sensor", "connection")).state == "off"
+
+        # 0001 identity -> empty ACK (NCTR-60WIFI candidate profile)
+        token1 = b"\xaa\x01"
+        await send_expect(
+            reader,
+            writer,
+            pack_frame(0x0001, token1, bytes.fromhex("31010201aabbccdd")),
+            pack_frame(0x0001, token1),
+        )
+
+        # 0003 -> time reply: declared length 11 with 8-byte body (14 bytes total)
+        token2 = b"\xaa\x02"
+        writer.write(pack_frame(0x0003, token2))
+        await writer.drain()
+        reply = await asyncio.wait_for(reader.readexactly(14), 1.0)
+        assert reply[:6] == bytes.fromhex("0003000b") + token2
+        assert len(reply) == 14
+
+        # 01FF state report -> ACK, state parsed with NCTR-60WIFI offsets
+        token3 = b"\xaa\x03"
+        await send_expect(
+            reader,
+            writer,
+            pack_frame(0x01FF, token3, make_state_body()),
+            pack_frame(0x01FF, token3),
+        )
+        await hass.async_block_till_done()
+
+        expected_states = {
+            "room_current": "23",
+            "room_target": "22",
+            "ondol_target": "50",
+            "hot_water_target": "40",
+            "heating_water_current": "43",
+            "mode": "room",
+        }
+        for key, expected in expected_states.items():
+            entity_id = entity_id_for(hass, entry, "sensor", key)
+            assert entity_id is not None, key
+            assert hass.states.get(entity_id).state == expected, key
+        assert hass.states.get(entity_id_for(hass, entry, "binary_sensor", "connection")).state == "on"
+        last_report = hass.states.get(entity_id_for(hass, entry, "sensor", "last_report"))
+        assert last_report.state not in (STATE_UNAVAILABLE, "unknown")
+        # status_flags is disabled by default in the entity registry.
+        flags_registry = er.async_get(hass).async_get(
+            entity_id_for(hass, entry, "sensor", "status_flags")
+        )
+        assert flags_registry is not None
+        assert flags_registry.disabled_by is not None
+
+        # 0104 ondol event -> ACK -> mode becomes ondol
+        token4 = b"\xaa\x04"
+        await send_expect(
+            reader,
+            writer,
+            pack_frame(0x0104, token4, bytes.fromhex("00002b003200")),
+            pack_frame(0x0104, token4),
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get(entity_id_for(hass, entry, "sensor", "mode")).state == "ondol"
+        assert hass.states.get(entity_id_for(hass, entry, "sensor", "ondol_target")).state == "50"
+
+        # 0101 power off event -> ACK -> mode sensor shows off, ready stays true (state still fresh)
+        token5 = b"\xaa\x05"
+        await send_expect(
+            reader,
+            writer,
+            pack_frame(0x0101, token5, bytes.fromhex("010000000002")),
+            pack_frame(0x0101, token5),
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get(entity_id_for(hass, entry, "sensor", "mode")).state == "off"
+        assert hub.state.power_on is False
+
+        # Read-only: nothing else is sent to the controller.
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(reader.read(1), timeout=0.25)
+        assert hub.stats.identity_acks == 1
+        assert hub.stats.keepalive_replies == 1
+        assert hub.stats.acks_sent == 4  # identity, state, 0104, 0101
+        assert hub.stats.unknown_events == {}
+
+        diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+        assert diagnostics["hub"]["ready"] is True
+        assert diagnostics["hub"]["stats"]["identity_acks"] == 1
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+
+
+async def test_options_settings_reload_hub(hass: HomeAssistant) -> None:
+    entry, hub, _reader, writer = await set_up(hass)
+    writer.close()
+    with contextlib.suppress(Exception):
+        await writer.wait_closed()
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_ALLOWED_CLIENT: "10.0.0.0/8", CONF_PORT: hub.port, CONF_HOST: "127.0.0.1"},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert str(entry.runtime_data.allowed) == "10.0.0.0/8"
+    assert entry.runtime_data is not hub
