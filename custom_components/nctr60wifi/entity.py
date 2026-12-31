@@ -5,12 +5,20 @@ Structure adapted from Local_nctr200 (MIT, blazepsyki).
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
+
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN, MANUFACTURER, MODEL
-from .hub import NctrHub
+from .hub import (
+    CommandTimeoutError,
+    NctrHub,
+    NotReadyError,
+    ReservationUnknownError,
+)
 
 
 class NctrEntity(Entity):
@@ -38,3 +46,26 @@ class NctrEntity(Entity):
     @property
     def available(self) -> bool:
         return self.hub.ready if self._requires_ready else True
+
+    async def _run(self, command: Awaitable[None]) -> None:
+        """Send a command and turn hub errors into Home Assistant errors."""
+        try:
+            await command
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        except ReservationUnknownError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="reservation_unknown"
+            ) from err
+        except NotReadyError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="not_ready",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        except CommandTimeoutError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="no_ack",
+                translation_placeholders={"error": str(err)},
+            ) from err

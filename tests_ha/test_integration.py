@@ -12,11 +12,12 @@ from homeassistant.const import CONF_HOST, CONF_PORT, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.translation import async_get_translations
 
 from custom_components.nctr60wifi import addressing, config_flow
 from custom_components.nctr60wifi.const import CONF_ALLOWED_CLIENT, DOMAIN
 from custom_components.nctr60wifi.diagnostics import async_get_config_entry_diagnostics
-from custom_components.nctr60wifi.protocol import pack_frame
+from custom_components.nctr60wifi.protocol import Frame, FrameDecoder, pack_frame
 
 LAN = ("192.168.0.10", "192.168.0.0/24")
 
@@ -85,6 +86,63 @@ async def send_expect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     reply = await asyncio.wait_for(reader.readexactly(len(expected)), 1.0)
     assert reply == expected
     return reply
+
+
+async def read_frame(reader: asyncio.StreamReader) -> Frame:
+    header = await asyncio.wait_for(reader.readexactly(4), 2.0)
+    length = int.from_bytes(header[2:4], "big")
+    rest = await asyncio.wait_for(reader.readexactly(length), 2.0)
+    frames = list(FrameDecoder().feed(header + rest))
+    if len(frames) != 1:
+        raise AssertionError(f"expected one frame, got {frames!r}")
+    return frames[0]
+
+
+async def handshake(hass: HomeAssistant, entry, reader, writer) -> str:
+    """001 identity ACK + 01FF state report; returns the climate entity_id."""
+    await send_expect(
+        reader,
+        writer,
+        pack_frame(0x0001, b"\xaa\x01", bytes.fromhex("31010201aabbccdd")),
+        pack_frame(0x0001, b"\xaa\x01"),
+    )
+    await send_expect(
+        reader,
+        writer,
+        pack_frame(0x01FF, b"\xaa\x02", make_state_body()),
+        pack_frame(0x01FF, b"\xaa\x02"),
+    )
+    await hass.async_block_till_done()
+    climate_id = entity_id_for(hass, entry, "climate", "boiler")
+    assert climate_id is not None
+    return climate_id
+
+
+async def run_control(
+    hass: HomeAssistant,
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    coro,
+    *,
+    mid: int,
+    body: bytes,
+    mode_report: tuple[int, bytes, bytes] | None = None,
+) -> None:
+    task = asyncio.create_task(coro)
+    frame = await read_frame(reader)
+    assert (frame.mid, frame.body) == (mid, body)
+    if mode_report is not None:
+        report_mid, report_token, report_body = mode_report
+        writer.write(pack_frame(report_mid, report_token, report_body))
+        await writer.drain()
+        ack = await read_frame(reader)
+        assert (ack.mid, ack.token) == (report_mid, report_token)
+        assert ack.is_ack
+    else:
+        writer.write(pack_frame(frame.mid, frame.token))
+        await writer.drain()
+    await asyncio.wait_for(task, 2.0)
+    await hass.async_block_till_done()
 
 
 async def test_flow_validates_input(hass: HomeAssistant) -> None:
@@ -221,6 +279,146 @@ async def test_entities_follow_controller_and_no_commands_are_sent(hass: HomeAss
         writer.close()
         with contextlib.suppress(Exception):
             await writer.wait_closed()
+
+
+async def test_v5_control_entities_and_commands(hass: HomeAssistant) -> None:
+    entry, hub, reader, writer = await set_up(hass)
+    try:
+        climate_id = await handshake(hass, entry, reader, writer)
+        climate = hass.states.get(climate_id)
+        assert climate.state == "heat"
+        assert climate.attributes["current_temperature"] == 23
+        assert climate.attributes["temperature"] == 22
+        assert climate.attributes["preset_mode"] == "room"
+        assert climate.attributes["min_temp"] == 10
+        assert climate.attributes["max_temp"] == 45
+        assert len(climate.attributes["fan_modes"]) == 24
+        assert len(climate.attributes["swing_modes"]) == 81
+
+        number_id = entity_id_for(hass, entry, "number", "hot_water_target")
+        select_id = entity_id_for(hass, entry, "select", "operating_mode")
+        switch_id = entity_id_for(hass, entry, "switch", "power")
+        assert number_id is not None and select_id is not None and switch_id is not None
+        assert hass.states.get(number_id).state == "40"
+        assert hass.states.get(select_id).state == "room"
+        assert hass.states.get(switch_id).state == "on"
+        assert hass.services.has_service(DOMAIN, "set_reservation")
+
+        # climate.set_temperature (room mode) -> 0102 room target
+        await run_control(
+            hass,
+            reader,
+            writer,
+            hass.services.async_call(
+                "climate",
+                "set_temperature",
+                {"entity_id": climate_id, "temperature": 25},
+                blocking=True,
+            ),
+            mid=0x0102,
+            body=bytes.fromhex("010000001900"),
+        )
+        assert hass.states.get(climate_id).attributes["temperature"] == 25
+
+        # number.set_value(hot water) -> 0115
+        await run_control(
+            hass,
+            reader,
+            writer,
+            hass.services.async_call(
+                "number",
+                "set_value",
+                {"entity_id": number_id, "value": 45},
+                blocking=True,
+            ),
+            mid=0x0115,
+            body=bytes.fromhex("000000002d00"),
+        )
+        assert hass.states.get(number_id).state == "45"
+
+        # select operating_mode -> away (0106 command body differs from report)
+        await run_control(
+            hass,
+            reader,
+            writer,
+            hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": select_id, "option": "away"},
+                blocking=True,
+            ),
+            mid=0x0106,
+            body=bytes.fromhex("010200000000"),
+        )
+        assert hass.states.get(select_id).state == "away"
+        assert hass.states.get(climate_id).attributes["preset_mode"] == "away"
+
+        # switch.turn_off -> 0101 ... 02 ACK
+        await run_control(
+            hass,
+            reader,
+            writer,
+            hass.services.async_call(
+                "switch", "turn_off", {"entity_id": switch_id}, blocking=True
+            ),
+            mid=0x0101,
+            body=bytes.fromhex("010000000002"),
+        )
+        assert hass.states.get(switch_id).state == "off"
+        assert hass.states.get(climate_id).state == "off"
+
+        # switch.turn_on -> 0101 ... 01 answered by a mode report instead of ACK
+        await run_control(
+            hass,
+            reader,
+            writer,
+            hass.services.async_call(
+                "switch", "turn_on", {"entity_id": switch_id}, blocking=True
+            ),
+            mid=0x0101,
+            body=bytes.fromhex("010000000001"),
+            mode_report=(0x0102, b"\xbb\x01", bytes.fromhex("010117001900")),
+        )
+        assert hass.states.get(climate_id).state == "heat"
+        assert hass.states.get(climate_id).attributes["preset_mode"] == "room"
+        assert hass.states.get(climate_id).attributes["temperature"] == 25
+
+        # Entity service set_reservation -> 0108
+        await run_control(
+            hass,
+            reader,
+            writer,
+            hass.services.async_call(
+                DOMAIN,
+                "set_reservation",
+                {
+                    "entity_id": climate_id,
+                    "stop_hours": 3,
+                    "run_minutes": 15,
+                },
+                blocking=True,
+            ),
+            mid=0x0108,
+            body=bytes.fromhex("01000000030f"),
+        )
+        assert hass.states.get(climate_id).attributes["preset_mode"] == "reservation"
+
+        # Read-only? No: responses sent to the controller are only ACKs; no extra frames.
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(reader.read(1), timeout=0.25)
+        assert hub.stats.identity_acks == 1
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+
+
+async def test_korean_translation_labels(hass: HomeAssistant) -> None:
+    translations = await async_get_translations(hass, "ko", "entity", {DOMAIN})
+    prefix = f"component.{DOMAIN}.entity.climate.boiler"
+    assert translations[f"{prefix}.state.heat"] == "켜짐"
+    assert translations[f"{prefix}.state.off"] == "꺼짐"
+    assert translations[f"{prefix}.state_attributes.preset_mode.state.room"] == "실내난방"
 
 
 async def test_options_settings_reload_hub(hass: HomeAssistant) -> None:

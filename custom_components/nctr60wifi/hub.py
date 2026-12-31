@@ -1,13 +1,18 @@
-"""Local TCP server for the NCTR-60WIFI controller (read-only V4 hub).
+"""Local TCP server for the NCTR-60WIFI controller (V5 command hub).
 
 The controller connects to this server.  It identifies with 0001 (answered
 with an empty ACK on NCTR-60WIFI), sends 0003 (answered with a time reply)
 and sends 01FF state reports (103 bytes) plus panel events.  Every device
 event in 0x0100..0x01FE and 01FF is acknowledged.
 
-This module has no Home Assistant imports and no command methods: the V4 hub
-is read-only.  The only bytes it ever sends are protocol replies (ACKs and the
-0003 time reply); it never sends 0101-0115 control commands.
+V5 adds one-shot control commands (power, room, ondol, bath, away, hot water,
+hot water only, reservation) using the NCTR-200 command formats as candidates
+for NCTR-60WIFI until each command is verified on the real controller.  A
+command is sent once with a fresh token, waits up to ACK_TIMEOUT for its
+ACK (or for power-on, the resumed mode report), and is never retried
+automatically.
+
+This module has no Home Assistant imports.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ import asyncio
 import contextlib
 import ipaddress
 import logging
+import secrets
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -34,8 +40,33 @@ SILENT_TIMEOUT = 180.0
 # Close a connection that has been quiet this long after sending data.
 IDLE_TIMEOUT = 900.0
 WATCHDOG_INTERVAL = 30.0
+ACK_TIMEOUT = 10.0
 EVENT_ACK_MIN = 0x0100
 EVENT_ACK_MAX = 0x01FE
+
+
+class NctrError(Exception):
+    """Base error for the hub."""
+
+
+class NotReadyError(NctrError):
+    """No connected controller with a fresh state report."""
+
+
+class CommandTimeoutError(NctrError):
+    """The controller did not acknowledge a command."""
+
+
+class ReservationUnknownError(NctrError):
+    """Reservation mode was selected before its stop/run values are known."""
+
+
+@dataclass
+class _Pending:
+    mid: int
+    token: bytes
+    future: asyncio.Future[None]
+    power_on: bool = False
 
 
 @dataclass
@@ -170,6 +201,10 @@ class NctrHub:
         self._tasks: set[asyncio.Task[None]] = set()
         self._listeners: list[Callable[[], None]] = []
         self._ready_seen = False
+        self._command_lock = asyncio.Lock()
+        self._pending: _Pending | None = None
+        # Reservation values picked while not in reservation mode (stop h, run min).
+        self._reservation_draft: list[int | None] = [None, None]
 
     # ----- lifecycle -----
 
@@ -274,6 +309,7 @@ class NctrHub:
         self.stats.last_disconnect = reason
         _LOGGER.info("Controller connection from %s ended: %s", peer, reason)
         if self._session is session:
+            self._fail_pending()
             self._session = None
             self._notify()
 
@@ -295,6 +331,13 @@ class NctrHub:
             )
         elif mid == m.MID_PAIR_CODE:
             _LOGGER.info("The controller asked for a pairing code; not answered")
+        elif not body:
+            pending = self._pending
+            if pending is not None and (mid, token) == (pending.mid, pending.token):
+                if not pending.future.done():
+                    pending.future.set_result(None)
+            else:
+                _LOGGER.debug("ACK for nothing we sent: %04X", mid)
         elif EVENT_ACK_MIN <= mid <= EVENT_ACK_MAX:
             self._on_event(session, mid, token, body)
         else:
@@ -398,6 +441,15 @@ class NctrHub:
         else:
             self._unknown(mid, body)
             return
+        pending = self._pending
+        if (
+            pending is not None
+            and pending.power_on
+            and mid in m.MODE_REPORT_IDS
+            and not pending.future.done()
+        ):
+            # Power on is answered by the resumed mode's report instead of an ACK.
+            pending.future.set_result(None)
         self._notify()
 
     def _set_mode(self, mode: str) -> None:
@@ -415,6 +467,197 @@ class NctrHub:
                 mid,
                 len(body),
             )
+
+    # ----- commands (V5) -----
+
+    def _new_token(self) -> bytes:
+        while True:
+            token = secrets.token_bytes(2)
+            pending = self._pending
+            if pending is None or pending.token != token:
+                return token
+
+    def _fail_pending(self) -> None:
+        pending = self._pending
+        if pending is not None and not pending.future.done():
+            pending.future.set_exception(NotReadyError("connection closed before the ACK"))
+
+    async def _command(
+        self,
+        mid: int,
+        body: bytes,
+        apply: Callable[[DeviceState], None],
+        *,
+        power_on: bool = False,
+    ) -> None:
+        async with self._command_lock:
+            session = self._session
+            if session is None or not self.ready:
+                raise NotReadyError("the controller is not connected or has not reported yet")
+            token = self._new_token()
+            future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            self._pending = _Pending(mid, token, future, power_on)
+            try:
+                session.send(mid, token, body)
+                await session.writer.drain()
+                async with asyncio.timeout(ACK_TIMEOUT):
+                    await future
+            except TimeoutError:
+                raise CommandTimeoutError(
+                    f"no ACK for {mid:04X} within {ACK_TIMEOUT:.0f} s"
+                ) from None
+            except (ConnectionError, OSError) as err:
+                raise NotReadyError(f"send failed: {err}") from err
+            finally:
+                self._pending = None
+            # The controller ACKs remote commands without reporting the new value;
+            # the next state report confirms or corrects this optimistic state.
+            apply(self.state)
+            self._notify()
+
+    async def async_set_room_target(self, target: int) -> None:
+        def apply(s: DeviceState) -> None:
+            s.room_target = target
+            s.mode, s.overlay, s.power_on = m.MODE_ROOM, None, True
+
+        await self._command(m.MID_ROOM, m.room_body(self.profile, target), apply)
+
+    async def async_set_power(self, on: bool) -> None:
+        def apply(s: DeviceState) -> None:
+            s.power_on = on
+            if not on:
+                s.overlay = None
+
+        await self._command(m.MID_POWER, m.power_body(on), apply, power_on=on)
+
+    async def async_set_ondol_target(self, target: int) -> None:
+        def apply(s: DeviceState) -> None:
+            s.ondol_target = target
+
+        await self._command(m.MID_ONDOL, m.ondol_body(self.profile, target), apply)
+
+    async def async_select_ondol(self) -> None:
+        target = self.state.ondol_target
+        if target is None:
+            raise NotReadyError("ondol target is not known yet")
+
+        def apply(s: DeviceState) -> None:
+            s.mode, s.overlay, s.power_on = m.MODE_ONDOL, None, True
+
+        await self._command(m.MID_ONDOL, m.ondol_body(self.profile, target), apply)
+
+    async def async_select_room(self) -> None:
+        target = self.state.room_target
+        if target is None:
+            raise NotReadyError("room target is not known yet")
+        await self.async_set_room_target(target)
+
+    async def async_set_hot_water_target(self, target: int) -> None:
+        def apply(s: DeviceState) -> None:
+            s.hot_water_target = target
+
+        await self._command(m.MID_HOT_WATER, m.hot_water_body(self.profile, target), apply)
+
+    async def async_select_hot_water_only(self) -> None:
+        target = self.state.hot_water_target
+        if target is None:
+            raise NotReadyError("hot water target is not known yet")
+
+        def apply(s: DeviceState) -> None:
+            s.overlay, s.power_on = m.OVERLAY_HOT_WATER_ONLY, True
+            s.hot_water_target = target
+
+        await self._command(
+            m.MID_HOT_WATER_ONLY, m.hot_water_only_body(self.profile, target), apply
+        )
+
+    async def async_select_bath(self) -> None:
+        def apply(s: DeviceState) -> None:
+            s.overlay, s.power_on = m.OVERLAY_BATH, True
+
+        await self._command(m.MID_BATH, m.bath_body(), apply)
+
+    async def async_select_away(self) -> None:
+        def apply(s: DeviceState) -> None:
+            s.mode, s.overlay, s.power_on = m.MODE_AWAY, None, True
+
+        await self._command(m.MID_AWAY, m.away_body(), apply)
+
+    async def async_set_reservation(self, stop_hours: int, run_minutes: int) -> None:
+        body = m.reservation_body(self.profile, stop_hours, run_minutes)
+
+        def apply(s: DeviceState) -> None:
+            s.reservation = (stop_hours, run_minutes)
+            s.mode, s.overlay, s.power_on = m.MODE_RESERVATION, None, True
+            self._reservation_draft = [None, None]
+
+        await self._command(m.MID_RESERVATION, body, apply)
+
+    def reservation_value(self, index: int) -> int | None:
+        """Stop hours (0) or run minutes (1): a picked draft, else the last known value."""
+        draft = self._reservation_draft[index]
+        if draft is not None:
+            return draft
+        reported = self.state.reservation
+        return reported[index] if reported else None
+
+    async def async_set_reservation_value(self, index: int, value: int) -> None:
+        """Change stop hours or run minutes.
+
+        In reservation mode the new value pair is sent at once with 0108.
+        Otherwise the draft is kept for the next time reservation mode is selected.
+        """
+        ranges = self.profile.ranges
+        low, high = (
+            ranges.reservation_stop_hours,
+            ranges.reservation_run_minutes,
+        )[index]
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise ValueError(f"reservation value must be {low}..{high}: {value}")
+        stop_hours, run_minutes = self.reservation_value(0), self.reservation_value(1)
+        if index == 0:
+            stop_hours = value
+        else:
+            run_minutes = value
+        s = self.state
+        in_reservation = s.mode == m.MODE_RESERVATION and s.overlay is None and s.power_on
+        if in_reservation and stop_hours is not None and run_minutes is not None:
+            await self.async_set_reservation(stop_hours, run_minutes)
+            return
+        self._reservation_draft[index] = value
+        self._notify()
+
+    def restore_reservation_value(self, index: int, value: int) -> None:
+        """Take back a value picked before Home Assistant restarted."""
+        ranges = self.profile.ranges
+        low, high = (
+            ranges.reservation_stop_hours,
+            ranges.reservation_run_minutes,
+        )[index]
+        if not low <= value <= high:
+            return
+        if self.reservation_value(index) is None:
+            self._reservation_draft[index] = value
+
+    async def async_select_reservation(self) -> None:
+        stop_hours, run_minutes = self.reservation_value(0), self.reservation_value(1)
+        if stop_hours is None or run_minutes is None:
+            raise ReservationUnknownError("reservation stop hours and run minutes are not set")
+        await self.async_set_reservation(stop_hours, run_minutes)
+
+    async def async_select_preset(self, preset: str) -> None:
+        """Select an operating mode by its preset name."""
+        actions = {
+            m.MODE_ROOM: self.async_select_room,
+            m.MODE_ONDOL: self.async_select_ondol,
+            m.MODE_RESERVATION: self.async_select_reservation,
+            m.MODE_AWAY: self.async_select_away,
+            m.OVERLAY_BATH: self.async_select_bath,
+            m.OVERLAY_HOT_WATER_ONLY: self.async_select_hot_water_only,
+        }
+        if preset not in actions:
+            raise ValueError(f"unknown mode: {preset}")
+        await actions[preset]()
 
     # ----- diagnostics -----
 

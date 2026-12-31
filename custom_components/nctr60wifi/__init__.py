@@ -1,12 +1,14 @@
-"""NCTR-60WIFI Local — read-only Home Assistant integration (V4).
+"""NCTR-60WIFI Local — Home Assistant integration (V5).
 
 The Home Assistant layer is imported lazily inside the setup functions so the
 standalone protocol modules in this package (protocol, profiles, messages,
 provision, observer, responder, hub) can also be imported by the PC tools on
 a machine without Home Assistant installed.
 
-V4 is read-only: the hub only sends protocol ACKs and the 0003 time reply.
-Control commands (0101-0115) are intentionally absent.
+V4 provided read-only state sensors.  V5 adds one-shot control commands
+(power, room, ondol, hot water, bath, away, hot water only, reservation) using
+the candidate NCTR-200 command formats; each command must be verified on the
+real controller before it is relied on.
 """
 
 from __future__ import annotations
@@ -51,7 +53,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.runtime_data = hub
     await hass.config_entries.async_forward_entry_setups(
-        entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
+        entry,
+        [
+            Platform.BINARY_SENSOR,
+            Platform.CLIMATE,
+            Platform.NUMBER,
+            Platform.SELECT,
+            Platform.SENSOR,
+            Platform.SWITCH,
+        ],
     )
 
     options = dict(entry.options)
@@ -70,7 +80,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from homeassistant.const import Platform
 
     unloaded = await hass.config_entries.async_unload_platforms(
-        entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
+        entry,
+        [
+            Platform.BINARY_SENSOR,
+            Platform.CLIMATE,
+            Platform.NUMBER,
+            Platform.SELECT,
+            Platform.SENSOR,
+            Platform.SWITCH,
+        ],
     )
     if unloaded:
         await entry.runtime_data.async_stop()

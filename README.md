@@ -7,8 +7,8 @@
 - NCTR-60WIFI는 설치·공식 앱 설정·등록을 마쳤다.
 - **V2 완료(2026-12-31)**: 로컬 프로비저닝으로 조절기가 PC의 TCP 20000에 접속했고, 첫 프레임 `0001`(Length 10, Body 8B)을 확인했다. 자세한 내용은 [docs/field-log.md](docs/field-log.md).
 - **V3 1차 관찰(2026-12-31)**: NCTR-60WIFI는 `0001`에 NCTR-200식 시간 응답이 아니라 **빈 ACK**를 보내야 진행한다. 이후 `0003`(시간 응답)와 `01FF` 103B(전원 ON 약 300초 주기)를 수신했고, `01FF` 오프셋 16(현재 23)·32(설정 22)·49(온수 40)·14(온돌 50) 및 이벤트 `0101`/`0102`/`0104`/`0106`을 LCD와 대조했다. 자세한 내용은 [docs/field-log.md](docs/field-log.md).
-- **V4 읽기 전용 HA 통합 구현(2026-12-31)**: `custom_components/nctr60wifi`에 manifest·config flow·TCP hub·상태 센서·연결 binary_sensor를 추가했다. Home Assistant Core 2026.12.3에서 통합 테스트 4개가 통과했다. 제어 명령은 아직 없고 상태 센서만 제공한다.
-- **라이브 HA 배포·검증은 아직 하지 않았다.** 배포·재시작·HA 대상 재프로비저닝은 G3 승인 후에 한다.
+- **V4 실기 배포 완료(2026-12-31)**: Marketplace 사용자 저장소로 설치(0.1.0, `1cf4bc1`) → HA 통합 설정 항목 loaded → 조절기를 HA(`192.168.0.244`)로 재프로비저닝 → 실시간 센서가 LCD와 일치(실내난방, 현재 22·설정 24)함을 확인했다. HA 재시작 없이 적용됐다.
+- **V5 제어 명령층 구현(2026-12-31)**: climate(전원·모드·온도·예약), number(온수), select/switch(대시보드용), `nctr60wifi.set_reservation` 서비스 추가. 독립 unittest 48개 + HA Core 2026.12.3 통합 시험 6개 통과. **명령 본문은 NCTR-200 후보 형식이며 실기 명령 시험은 아직 전이다.** 라이브 HA에는 0.1.0이 설치되어 있고 0.2.0 업데이트(재시작)는 승인 후 진행한다.
 - NCTR-60WIFI 프로토콜은 참고 프로젝트 `Local_nctr200`(NCTR-200 실측)과 공유 앱 분석에 근거한 가설에서 출발했고, V2·V3 관찰로 일부를 확인·수정했다. 나머지는 V3 장시간 관찰과 V5 시험 전까지 확정하지 않는다.
 - **배치 결정**: 조절기는 별도 IoT 대역이 아니라 HA·관찰서버와 같은 2.4GHz LAN에 연결한다. 서브넷 간 라우팅·방화벽 규칙 없이 조절기→HA/관찰서버 TCP 20000 경로가 성립한다.
 
@@ -21,19 +21,23 @@
 | 검증 순서 | 수신 관찰 → 최소 응답(ACK) → 상태 읽기 → 명령별 승인 시험 → HA 적용 | 제어 명령은 프로토콜과 상태 해석이 검증된 뒤 명령별로 승인받아 시험 |
 | 복구 수단 | 공식 앱으로 Wi-Fi 재설정 시 제조사 서버 주소로 원복 | NCTR-200에서 확인된 동작. NCTR-60WIFI에서도 V2에서 확인 |
 
-## HA 설치 (읽기 전용 V4)
+## HA 설치·업데이트
 
-> 라이브 HA에 적용하기 전에 `docs/verification-plan.md`의 G3 승인 절차를 따른다.
+> 라이브 HA에 처음 적용하거나 업데이트할 때는 `docs/verification-plan.md`의 승인 절차를 따른다.
 
-1. HACS/마켓플레이스의 사용자 저장소에 `https://github.com/SdrgonLee/LSR_NCTR`를 Integration 유형으로 추가하고 **NCTR-60WIFI Local**을 설치한 뒤 Home Assistant를 재시작한다.
+1. Marketplace(구 HACS)의 사용자 저장소에 `https://github.com/SdrgonLee/LSR_NCTR`를 Integration 유형으로 추가하고 **NCTR-60WIFI Local**을 설치한다. 새 통합(config flow 있음)은 재시작 없이 로드되지만, **이미 설치된 통합의 업데이트는 Home Assistant 재시작이 필요하다.**
 2. 설정 → 기기 및 서비스 → 통합 추가 → **NCTR-60WIFI Local**. 허용 클라이언트 대역(HA와 같은 LAN), 수신 주소(기본 `0.0.0.0`), 포트(기본 20000)를 확인한다. 화면에 조절기에 넣을 서버 주소 `http://nas.<HA_IP>.nip.io`가 표시된다.
 3. PC에서 관찰/응답기(`respond.py` 등)를 중지하고, 설정 AP(`krb_set`) 모드의 조절기에 PC 도구로 HA를 가리킨다.
    ```powershell
    python tools\provision.py --ssid <2.4GHz SSID> --server-ip <HA_IP>
    ```
-4. 조절기가 HA의 TCP 20000에 접속하면 연결 binary_sensor가 켜지고 상태 센서가 채워진다.
+4. 조절기가 HA의 TCP 20000에 접속하면 연결 binary_sensor가 켜지고 센서가 채워진다.
 
-제공 엔티티(읽기 전용): 현재 실내온도, 설정 실내온도, 온돌 설정온도, 온수 설정온도, 난방수 온도, 운전 모드, 연결, 상태 플래그(진단·기본 비활성), 마지막 상태 보고. 제어(전원·모드·온도 설정)는 V5 검증 후 추가한다.
+제공 엔티티·서비스:
+- 읽기 전용: 현재 실내온도, 설정 실내온도, 온돌 설정온도, 온수 설정온도, 난방수 온도, 운전 모드, 연결, 상태 플래그(진단·기본 비활성), 마지막 상태 보고
+- 제어(0.2.0, 실기 시험 전): `climate`(전원, 모드 프리셋, 목표온도, 예약 정지/가동), `number` 온수 설정온도, `select` 운전 모드·예약 값(대시보드용, 기본 숨김), `switch` 전원(기본 숨김), `nctr60wifi.set_reservation` 서비스
+- 명령은 한 번만 전송하고 10초 내 ACK(전원 ON은 복귀 모드 보고)가 없으면 오류로 처리하며 자동 재전송하지 않는다.
+- 절약 모드, 난방수 설정(`0103`), 24시간 예약(`0107`)은 아직 노출하지 않는다.
 
 ## 저장소 구조
 
@@ -53,15 +57,16 @@ LSR_NCTR/
 │  ├─ provision.py          # krb_set AT 명령 계획·단발 UDP 전송 (HA 비의존)
 │  ├─ observer.py           # 수신 전용 TCP 관찰자 (HA 비의존)
 │  ├─ responder.py          # V3 최소 응답기 (HA 비의존)
-│  ├─ hub.py                # 읽기 전용 TCP 서버·상태 추적 (HA 비의존)
+│  ├─ hub.py                # TCP 서버·상태 추적·단발 제어 명령 (HA 비의존)
 │  └─ manifest.json, config_flow.py, __init__.py, const.py, addressing.py,
-│     entity.py, sensor.py, binary_sensor.py, diagnostics.py, strings.json, translations/
+│     entity.py, sensor.py, binary_sensor.py, climate.py, number.py, select.py,
+│     switch.py, diagnostics.py, services.yaml, strings.json, translations/
 ├─ tools/
 │  ├─ observe.py            # 관찰자 CLI
 │  ├─ respond.py            # V3 최소 응답기 CLI
 │  └─ provision.py          # 프로비저닝 CLI (SEND 확인 + 192.168.200.0/24 확인 필수)
-├─ tests/                   # 표준 라이브러리 unittest 40개 (모의·루프백만)
-└─ tests_ha/                # 실제 Home Assistant Core 2026.12.3 pytest 4개
+├─ tests/                   # 표준 라이브러리 unittest 48개 (모의·루프백만)
+└─ tests_ha/                # 실제 Home Assistant Core 2026.12.3 pytest 6개
 ```
 
 `__init__.py`는 Home Assistant import를 함수 안에서 지연하므로, HA가 없는 PC에서도 `tools/`와 프로토콜 코어를 그대로 쓸 수 있다. HA 통합 구조 일부는 `Local_nctr200`(MIT)을 참고·각색했으며 [NOTICE](NOTICE)에 라이선스를 포함했다.
@@ -88,7 +93,7 @@ python -m venv .local\venv
 - `tools/observe.py`는 기본적으로 모든 응답(ACK 포함)을 보내지 않는 수신 전용이다. 로그는 `captures/`에 남으며 Git에서 제외된다.
 - `tools/respond.py`는 장치 이벤트 ACK, `0003` 시간 응답, `0001` 프로파일별 응답(NCTR-60WIFI 후보=빈 ACK)만 보낸다. `0101`~`0115` 제어 명령은 보내지 않는다.
 - `tools/provision.py`는 실제 전송 시 `192.168.200.0/24` 대역의 PC 주소를 확인하고, 마스킹된 계획을 보여 준 뒤 `SEND`를 입력해야만 UDP 데이터그램을 한 번 보낸다. Wi-Fi 암호는 콘솔 입력만 받고 저장하지 않는다. V2에서 실기 대상으로 1회 실행해 성공했다.
-- `hub.py`(V4) 역시 ACK와 `0003` 시간 응답만 보낸다. 제어 명령 경로가 없다.
+- `hub.py`(V5)는 `0101`·`0102`·`0104`·`0105`·`0106`·`0108`·`0114`·`0115` 명령을 한 번만 전송하고 ACK(전원 ON은 모드 보고)를 기다린다. 각 명령은 실기 검증 전까지 후보 형식이다.
 
 ## 안전·보안 규칙
 
