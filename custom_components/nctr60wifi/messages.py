@@ -81,6 +81,7 @@ class StateReport:
     room_current: int
     room_target: int
     burner_level: int
+    heating_water_target: int | None = None
 
 
 def parse_state(profile: ProtocolProfile, body: bytes) -> StateReport | None:
@@ -88,6 +89,9 @@ def parse_state(profile: ProtocolProfile, body: bytes) -> StateReport | None:
     layout = profile.state
     if len(body) != layout.length:
         return None
+    heating_water_target = (
+        body[layout.heating_water_target] if layout.heating_water_target is not None else None
+    )
     return StateReport(
         flags=body[layout.flags],
         heating_water_current=body[layout.heating_water_current],
@@ -96,6 +100,7 @@ def parse_state(profile: ProtocolProfile, body: bytes) -> StateReport | None:
         room_current=body[layout.room_current],
         room_target=body[layout.room_target],
         burner_level=body[layout.burner_level],
+        heating_water_target=heating_water_target,
     )
 
 

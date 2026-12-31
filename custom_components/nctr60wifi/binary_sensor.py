@@ -47,6 +47,9 @@ class NctrConnection(NctrEntity, BinarySensorEntity):
             "resumed_sessions": stats.resumed,
             "silent_closes": stats.silent_closes,
             "last_disconnect": stats.last_disconnect,
+            "state_flags": None if self.hub.state.flags is None else f"{self.hub.state.flags:02X}",
+            "unknown_events": dict(stats.unknown_events),
+            "last_unknown": stats.last_unknown,
             "provision_server": target["server_url"],
             "provision_port": target["port"],
         }

@@ -82,8 +82,10 @@ class DeviceState:
     ondol_target: int | None = None
     hot_water_target: int | None = None
     heating_water_current: int | None = None
+    heating_water_target: int | None = None  # candidate offset 48 on NCTR-60WIFI
     burner_level: int | None = None
     reservation: tuple[int, int] | None = None  # (stop hours, run minutes)
+    schedule: str | None = None
     last_report: datetime | None = None
 
 
@@ -101,6 +103,7 @@ class Stats:
     silent_closes: int = 0
     last_disconnect: str | None = None
     unknown_events: dict[str, int] = field(default_factory=dict)
+    last_unknown: str | None = None
 
 
 class _Session:
@@ -392,6 +395,8 @@ class NctrHub:
         s.ondol_target = report.ondol_target
         s.hot_water_target = report.hot_water_target
         s.heating_water_current = report.heating_water_current
+        if report.heating_water_target is not None:
+            s.heating_water_target = report.heating_water_target
         s.burner_level = report.burner_level
         s.last_report = self._now()
         self._notify()
@@ -436,8 +441,11 @@ class NctrHub:
                 self._unknown(mid, body)
                 return
         elif mid == m.MID_SCHEDULE and len(body) == 49:
-            # 24-hour schedule report is not exposed in the read-only build.
-            pass
+            try:
+                s.schedule = m.slots_to_text(tuple(body[1:]))
+            except ValueError:
+                self._unknown(mid, body)
+                return
         else:
             self._unknown(mid, body)
             return
@@ -461,6 +469,7 @@ class NctrHub:
         key = f"{mid:04X}/{len(body)}"
         count = self.stats.unknown_events.get(key, 0) + 1
         self.stats.unknown_events[key] = count
+        self.stats.last_unknown = f"{mid:04X}:{body.hex()}"
         if count == 1:
             _LOGGER.info(
                 "Unknown or unexpected controller frame %04X len=%d (acknowledged)",
@@ -557,6 +566,23 @@ class NctrHub:
             s.hot_water_target = target
 
         await self._command(m.MID_HOT_WATER, m.hot_water_body(self.profile, target), apply)
+
+    async def async_set_heating_water_target(self, target: int) -> None:
+        def apply(s: DeviceState) -> None:
+            s.heating_water_target = target
+
+        await self._command(
+            m.MID_HEATING_WATER, m.heating_water_body(self.profile, target), apply
+        )
+
+    async def async_set_schedule(self, text: str) -> None:
+        slots = m.parse_schedule(text)
+        body = m.schedule_body(slots)
+
+        def apply(s: DeviceState) -> None:
+            s.schedule = m.slots_to_text(slots)
+
+        await self._command(m.MID_SCHEDULE, body, apply)
 
     async def async_select_hot_water_only(self) -> None:
         target = self.state.hot_water_target

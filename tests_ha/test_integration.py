@@ -15,6 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.translation import async_get_translations
 
 from custom_components.nctr60wifi import addressing, config_flow
+from custom_components.nctr60wifi import messages as m
 from custom_components.nctr60wifi.const import CONF_ALLOWED_CLIENT, DOMAIN
 from custom_components.nctr60wifi.diagnostics import async_get_config_entry_diagnostics
 from custom_components.nctr60wifi.protocol import Frame, FrameDecoder, pack_frame
@@ -44,6 +45,7 @@ def make_state_body() -> bytes:
     body[14] = 50
     body[16] = 23
     body[32] = 22
+    body[48] = 50
     body[49] = 40
     return bytes(body)
 
@@ -300,9 +302,13 @@ async def test_v5_control_entities_and_commands(hass: HomeAssistant) -> None:
         switch_id = entity_id_for(hass, entry, "switch", "power")
         assert number_id is not None and select_id is not None and switch_id is not None
         assert hass.states.get(number_id).state == "40"
+        heating_number_id = entity_id_for(hass, entry, "number", "heating_water_target")
+        assert heating_number_id is not None
+        assert hass.states.get(heating_number_id).state == "50"
         assert hass.states.get(select_id).state == "room"
         assert hass.states.get(switch_id).state == "on"
         assert hass.services.has_service(DOMAIN, "set_reservation")
+        assert hass.services.has_service(DOMAIN, "set_schedule")
 
         # climate.set_temperature (room mode) -> 0102 room target
         await run_control(
@@ -335,6 +341,22 @@ async def test_v5_control_entities_and_commands(hass: HomeAssistant) -> None:
             body=bytes.fromhex("000000002d00"),
         )
         assert hass.states.get(number_id).state == "45"
+
+        # number.set_value(heating water) -> 0103
+        await run_control(
+            hass,
+            reader,
+            writer,
+            hass.services.async_call(
+                "number",
+                "set_value",
+                {"entity_id": heating_number_id, "value": 55},
+                blocking=True,
+            ),
+            mid=0x0103,
+            body=bytes.fromhex("000000003700"),
+        )
+        assert hass.states.get(heating_number_id).state == "55"
 
         # select operating_mode -> away (0106 command body differs from report)
         await run_control(
@@ -403,7 +425,24 @@ async def test_v5_control_entities_and_commands(hass: HomeAssistant) -> None:
         )
         assert hass.states.get(climate_id).attributes["preset_mode"] == "reservation"
 
-        # Read-only? No: responses sent to the controller are only ACKs; no extra frames.
+        # Entity service set_schedule -> 0107 (49-byte body: mask 01 + 48 slots)
+        schedule_text = "00:00-09:00,18:00-24:00"
+        await run_control(
+            hass,
+            reader,
+            writer,
+            hass.services.async_call(
+                DOMAIN,
+                "set_schedule",
+                {"entity_id": climate_id, "schedule": schedule_text},
+                blocking=True,
+            ),
+            mid=0x0107,
+            body=m.schedule_body(m.parse_schedule(schedule_text)),
+        )
+        assert hass.states.get(climate_id).attributes["schedule"] == schedule_text
+
+        # Responses sent to the controller are only ACKs; no extra frames.
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(reader.read(1), timeout=0.25)
         assert hub.stats.identity_acks == 1

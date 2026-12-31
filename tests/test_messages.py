@@ -19,6 +19,7 @@ def make_state_body() -> bytearray:
     body[14] = 45
     body[16] = 22
     body[32] = 24
+    body[48] = 50  # NCTR-60WIFI candidate: heating water target
     body[49] = 40  # NCTR-60WIFI candidate: hot water target
     body[62] = 2
     return body
@@ -37,6 +38,7 @@ class StateParsingTests(unittest.TestCase):
                 room_current=22,
                 room_target=24,
                 burner_level=2,
+                heating_water_target=50,
             ),
         )
 
@@ -45,6 +47,7 @@ class StateParsingTests(unittest.TestCase):
         body[15] = 60
         report = m.parse_state(NCTR200_REFERENCE, bytes(body))
         self.assertEqual(report.hot_water_target, 60)
+        self.assertIsNone(report.heating_water_target)
 
     def test_parse_state_rejects_other_lengths(self) -> None:
         self.assertIsNone(m.parse_state(NCTR60WIFI_CANDIDATE, b"\x00" * 102))
@@ -180,7 +183,9 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(state.room_current, 16)
         self.assertEqual(state.room_target, 32)
         self.assertEqual(state.hot_water_target, 49)
+        self.assertEqual(state.heating_water_target, 48)
         self.assertEqual(NCTR200_REFERENCE.state.hot_water_target, 15)
+        self.assertIsNone(NCTR200_REFERENCE.state.heating_water_target)
         self.assertEqual(dict(NCTR60WIFI_CANDIDATE.status_modes), dict(NCTR200_REFERENCE.status_modes))
 
 

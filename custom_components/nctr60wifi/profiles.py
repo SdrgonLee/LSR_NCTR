@@ -31,6 +31,7 @@ class StateLayout:
     hot_water_target: int = 15  # confirmed
     room_current: int = 16  # confirmed
     room_target: int = 32  # confirmed
+    heating_water_target: int | None = None  # candidate: NCTR-60WIFI 48 (verify with 0103)
     burner_level: int = 62  # candidate
 
 
@@ -88,16 +89,17 @@ NCTR60WIFI_CANDIDATE = replace(
     model="NCTR-60WIFI",
     evidence=CANDIDATE,
     source_note=(
-        "Starts from the NCTR-200 reference formats. V2/V3 (2026-12-31) confirmed "
-        "local provisioning, the 0001 identity frame (Length 10, Body 8B), an empty "
-        "ACK reply to 0001, 01FF length 103, and 01FF offsets 16 (room current), "
-        "32 (room target) and 49 (hot water target) against the LCD. Other offsets "
+        "Starts from the NCTR-200 reference formats. V2/V3/V5 confirmed local "
+        "provisioning, the 0001 identity frame (Length 10, Body 8B), an empty ACK "
+        "reply to 0001, 01FF length 103, and LCD-matched results for the control "
+        "commands 0115, 0101, 0102, 0104, 0105, 0114, 0106 and 0108. Other offsets "
         "and formats remain unverified or differ from NCTR-200."
     ),
     identity_reply="ack",
     # NCTR-60WIFI evidence: hot water target 40C appears at offset 49, not 15.
-    # Other offsets are kept from NCTR-200 as unverified candidates for now.
-    state=StateLayout(hot_water_target=49),
+    # Offset 48 (50C in observations) is a candidate for the heating water target;
+    # it is checked by changing 0103 and comparing 01FF[48].
+    state=StateLayout(hot_water_target=49, heating_water_target=48),
     saving_mode_supported=None,
 )
 

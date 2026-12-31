@@ -226,6 +226,9 @@
     "number": {
       "hot_water_target": {
         "name": "온수 설정온도"
+      },
+      "heating_water_target": {
+        "name": "난방수 설정온도"
       }
     },
     "select": {
@@ -388,6 +391,16 @@
         "run_minutes": {
           "name": "가동 시간",
           "description": "10~90분"
+        }
+      }
+    },
+    "set_schedule": {
+      "name": "24시간 예약 설정",
+      "description": "매일 지정한 시간대에 가동합니다. 30분 단위입니다.",
+      "fields": {
+        "schedule": {
+          "name": "예약",
+          "description": "쉼표로 구분한 시간대. 예: 00:00-09:00,18:00-24:00"
         }
       }
     }

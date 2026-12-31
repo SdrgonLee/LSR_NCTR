@@ -9,6 +9,7 @@ from datetime import datetime
 from unittest.mock import patch
 
 from custom_components.nctr60wifi import hub as hub_module
+from custom_components.nctr60wifi import messages as m
 from custom_components.nctr60wifi.hub import (
     CommandTimeoutError,
     NctrHub,
@@ -37,6 +38,7 @@ def make_state_body() -> bytes:
     body[14] = 50  # ondol target
     body[16] = 23  # room current
     body[32] = 22  # room target
+    body[48] = 50  # heating water target candidate
     body[49] = 40  # hot water target (NCTR-60WIFI)
     body[62] = 0
     return bytes(body)
@@ -88,6 +90,7 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(hub.state.ondol_target, 50)
             self.assertEqual(hub.state.hot_water_target, 40)
             self.assertEqual(hub.state.heating_water_current, 43)
+            self.assertEqual(hub.state.heating_water_target, 50)
             self.assertEqual(hub.state.last_report, FIXED_NOW)
 
             # Panel events: 0102 room, 0104 ondol, 0106 away, 0101 OFF
@@ -377,6 +380,32 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             await self.hub.async_set_reservation_value(0, 0)
         with self.assertRaises(ValueError):
             await self.hub.async_set_reservation_value(1, 91)
+
+    async def test_heating_water_target_and_schedule(self) -> None:
+        await self.run_command(
+            self.hub.async_set_heating_water_target(55),
+            mid=0x0103,
+            body=bytes.fromhex("000000003700"),
+        )
+        self.assertEqual(self.hub.state.heating_water_target, 55)
+
+        text = "00:00-09:00,18:00-24:00"
+        expected_body = m.schedule_body(m.parse_schedule(text))
+        await self.run_command(
+            self.hub.async_set_schedule(text), mid=0x0107, body=expected_body
+        )
+        self.assertEqual(self.hub.state.schedule, text)
+        with self.assertRaises(ValueError):
+            await self.hub.async_set_schedule("")
+
+        # A 49-byte 0107 report from the controller is acknowledged and parsed.
+        report_body = m.schedule_body(m.parse_schedule("00:00-01:00"))
+        self.writer.write(pack_frame(0x0107, b"\x12\x34", report_body))
+        await self.writer.drain()
+        ack = await read_frame(self.reader)
+        self.assertEqual((ack.mid, ack.token), (0x0107, b"\x12\x34"))
+        self.assertTrue(ack.is_ack)
+        self.assertEqual(self.hub.state.schedule, "00:00-01:00")
 
     async def test_not_ready_command_raises(self) -> None:
         await self.hub.async_stop()

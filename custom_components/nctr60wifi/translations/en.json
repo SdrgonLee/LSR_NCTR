@@ -226,6 +226,9 @@
     "number": {
       "hot_water_target": {
         "name": "Hot water target temperature"
+      },
+      "heating_water_target": {
+        "name": "Heating water target temperature"
       }
     },
     "select": {
@@ -388,6 +391,16 @@
         "run_minutes": {
           "name": "Run minutes",
           "description": "10 to 90 minutes."
+        }
+      }
+    },
+    "set_schedule": {
+      "name": "Set 24-hour schedule",
+      "description": "Run during the given ranges every day, in 30-minute steps.",
+      "fields": {
+        "schedule": {
+          "name": "Schedule",
+          "description": "Comma-separated ranges, for example 00:00-09:00,18:00-24:00."
         }
       }
     }

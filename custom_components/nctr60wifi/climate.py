@@ -13,6 +13,7 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
@@ -50,6 +51,7 @@ RUN_MINUTES = [
 
 RESERVATION_ATTRIBUTES = ("reservation_stop_hours", "reservation_run_minutes")
 SERVICE_SET_RESERVATION = "set_reservation"
+SERVICE_SET_SCHEDULE = "set_schedule"
 
 
 def _text(value: int | None) -> str | None:
@@ -75,6 +77,11 @@ async def async_setup_entry(
             ),
         },
         "async_set_reservation",
+    )
+    platform.async_register_entity_service(
+        SERVICE_SET_SCHEDULE,
+        {vol.Required("schedule"): cv.string},
+        "async_set_schedule",
     )
 
 
@@ -181,6 +188,7 @@ class NctrClimate(NctrEntity, ClimateEntity, RestoreEntity):
             "ondol_target": state.ondol_target,
             "reservation_stop_hours": self.hub.reservation_value(0),
             "reservation_run_minutes": self.hub.reservation_value(1),
+            "schedule": state.schedule,
         }
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
@@ -206,3 +214,6 @@ class NctrClimate(NctrEntity, ClimateEntity, RestoreEntity):
 
     async def async_set_reservation(self, stop_hours: int, run_minutes: int) -> None:
         await self._run(self.hub.async_set_reservation(stop_hours, run_minutes))
+
+    async def async_set_schedule(self, schedule: str) -> None:
+        await self._run(self.hub.async_set_schedule(schedule))
