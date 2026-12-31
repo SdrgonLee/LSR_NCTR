@@ -8,7 +8,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from custom_components.nctr60wifi.profiles import NCTR60WIFI_CANDIDATE
+from custom_components.nctr60wifi.profiles import NCTR200_REFERENCE, NCTR60WIFI_CANDIDATE
 from custom_components.nctr60wifi.protocol import pack_frame
 from custom_components.nctr60wifi.responder import MinimalResponder
 
@@ -25,9 +25,9 @@ def make_state_body() -> bytes:
     body[0] = 0x81
     body[10] = 35
     body[14] = 45
-    body[15] = 60
     body[16] = 23
     body[32] = 25
+    body[49] = 40
     body[62] = 2
     return bytes(body)
 
@@ -40,7 +40,7 @@ class ResponderTests(unittest.IsolatedAsyncioTestCase):
                 "127.0.0.1",
                 0,
                 log,
-                NCTR60WIFI_CANDIDATE,
+                NCTR200_REFERENCE,
                 now=lambda: FIXED_NOW,
             )
             await responder.start()
@@ -76,6 +76,72 @@ class ResponderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(responder.stats.identity_replies, 1)
         self.assertEqual(responder.stats.acks_sent, 0)
         self.assertEqual(responder.stats.novel_events, 0)
+
+    async def test_candidate_identity_is_acked_without_body(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "respond.jsonl"
+            responder = MinimalResponder(
+                "127.0.0.1", 0, log, NCTR60WIFI_CANDIDATE, now=lambda: FIXED_NOW
+            )
+            await responder.start()
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", responder.bound_port)
+                writer.write(
+                    pack_frame(0x0001, b"\xaa\xbb", bytes.fromhex("31010201aabbccdd"))
+                )
+                await writer.drain()
+                reply = await asyncio.wait_for(reader.readexactly(6), timeout=1.0)
+                self.assertEqual(reply.hex(), "00010002aabb")
+                with self.assertRaises(TimeoutError):
+                    await asyncio.wait_for(reader.read(1), timeout=0.25)
+                writer.close()
+                with contextlib.suppress(Exception):
+                    await writer.wait_closed()
+                await asyncio.sleep(0.05)
+            finally:
+                await responder.stop()
+            records = read_records(log)
+
+        tx = [r for r in records if r["event"] == "tx"]
+        self.assertEqual(len(tx), 1)
+        self.assertEqual(tx[0]["kind"], "ack")
+        self.assertEqual(tx[0]["declared_length"], 2)
+        self.assertEqual(tx[0]["body_len"], 0)
+        self.assertEqual(responder.stats.identity_acks, 1)
+        self.assertEqual(responder.stats.identity_replies, 0)
+        self.assertEqual(responder.stats.acks_sent, 1)
+
+    async def test_time_reply_length_override_is_applied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "respond.jsonl"
+            responder = MinimalResponder(
+                "127.0.0.1",
+                0,
+                log,
+                NCTR200_REFERENCE,
+                now=lambda: FIXED_NOW,
+                time_reply_declared_length=10,
+            )
+            await responder.start()
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", responder.bound_port)
+                writer.write(
+                    pack_frame(0x0001, b"\xaa\xbb", bytes.fromhex("31010201aabbccdd"))
+                )
+                await writer.drain()
+                reply = await asyncio.wait_for(reader.readexactly(14), timeout=1.0)
+                self.assertEqual(reply.hex(), "0001000aaabb" + TIME_BODY_HEX)
+                writer.close()
+                with contextlib.suppress(Exception):
+                    await writer.wait_closed()
+                await asyncio.sleep(0.05)
+            finally:
+                await responder.stop()
+            records = read_records(log)
+
+        tx = [r for r in records if r["event"] == "tx"]
+        self.assertEqual(tx[0]["declared_length"], 10)
+        self.assertEqual(responder.time_reply_declared_length, 10)
 
     async def test_events_are_acked_and_state_is_parsed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,6 +180,7 @@ class ResponderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state_record["body_len"], 103)
         self.assertEqual(state_record["state"]["room_current"], 23)
         self.assertEqual(state_record["state"]["room_target"], 25)
+        self.assertEqual(state_record["state"]["hot_water_target"], 40)
         self.assertEqual(state_record["mode"], "room")
         self.assertTrue(state_record["power_on"])
         self.assertEqual(rx[2]["novel"], "unknown_id")
@@ -164,7 +231,8 @@ class ResponderTests(unittest.IsolatedAsyncioTestCase):
                 reader1, writer1 = await asyncio.open_connection("127.0.0.1", responder.bound_port)
                 writer1.write(pack_frame(0x0001, b"\x01\x01", bytes(range(8))))
                 await writer1.drain()
-                await asyncio.wait_for(reader1.readexactly(14), timeout=1.0)
+                ack1 = await asyncio.wait_for(reader1.readexactly(6), timeout=1.0)
+                self.assertEqual(ack1.hex(), "000100020101")
 
                 reader2, writer2 = await asyncio.open_connection("127.0.0.1", responder.bound_port)
                 try:
@@ -175,8 +243,8 @@ class ResponderTests(unittest.IsolatedAsyncioTestCase):
 
                 writer2.write(pack_frame(0x0001, b"\x02\x02", bytes(range(8))))
                 await writer2.drain()
-                reply = await asyncio.wait_for(reader2.readexactly(14), timeout=1.0)
-                self.assertEqual(reply.hex(), "0001000b0202" + TIME_BODY_HEX)
+                ack2 = await asyncio.wait_for(reader2.readexactly(6), timeout=1.0)
+                self.assertEqual(ack2.hex(), "000100020202")
 
                 writer1.close()
                 writer2.close()
@@ -191,7 +259,7 @@ class ResponderTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(responder.stats.connections, 2)
         self.assertEqual(responder.stats.replaced_connections, 1)
-        self.assertEqual(responder.stats.identity_replies, 2)
+        self.assertEqual(responder.stats.identity_acks, 2)
         self.assertTrue(any(r["event"] == "replace" for r in records))
 
 

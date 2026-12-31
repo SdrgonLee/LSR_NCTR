@@ -6,7 +6,7 @@
 
 - NCTR-60WIFI는 설치·공식 앱 설정·등록을 마쳤다.
 - **V2 완료(2026-12-31)**: 로컬 프로비저닝으로 조절기가 PC의 TCP 20000에 접속했고, 첫 프레임 `0001`(Length 10, Body 8B)을 확인했다. 자세한 내용은 [docs/field-log.md](docs/field-log.md).
-- V3 최소 응답기(`responder.py`, `tools/respond.py`)를 구현하고 오프라인 시험을 마쳤다. 실기 조절기에 대한 전송은 G2 승인 후 진행한다.
+- **V3 1차 관찰(2026-12-31)**: NCTR-60WIFI는 `0001`에 NCTR-200식 시간 응답이 아니라 **빈 ACK**를 보내야 진행한다. 이후 `0003`(시간 응답)와 `01FF` 103B(전원 ON 약 300초 주기)를 수신했고, `01FF` 오프셋 16(현재 23)·32(설정 22)·49(온수 40)·14(온돌 50) 및 이벤트 `0101`/`0102`/`0104`/`0106`을 LCD와 대조했다. 자세한 내용은 [docs/field-log.md](docs/field-log.md).
 - HA 커스텀 통합(`manifest.json`, config flow, 엔티티, TCP hub)은 **아직 없다**.
 - **아직 HA/HACS에서 설치할 수 없다.** `custom_components/nctr60wifi`에 `manifest.json`이 없어 Home Assistant가 통합으로 로드하지 않는다. V3(프로토콜 검증) 통과 후 V4에서 HA 계층을 추가한다.
 - NCTR-60WIFI 프로토콜은 참고 프로젝트 `Local_nctr200`(NCTR-200 실측)과 공유 앱 분석에 근거한 **가설**이다. V2로 확인된 부분 외에는 V3 이후 관찰 전까지 맞다고 가정하지 않는다.
@@ -38,7 +38,7 @@ LSR_NCTR/
 │  ├─ messages.py           # 메시지 ID, 상태 보고 해석, 명령 본문 생성
 │  ├─ provision.py          # krb_set AT 명령 계획 생성·검증, 단발 UDP 전송
 │  ├─ observer.py           # 수신 전용 TCP 관찰자(JSONL, 식별자 비식별화)
-│  └─ responder.py          # V3 최소 응답기(ACK + 0001/0003 시간 응답만, 제어 명령 없음)
+│  └─ responder.py          # V3 최소 응답기(ACK + 0003 시간 응답, 0001은 프로파일별 응답, 제어 명령 없음)
 ├─ tools/
 │  ├─ observe.py            # 관찰자 CLI
 │  ├─ respond.py            # V3 최소 응답기 CLI
@@ -60,7 +60,7 @@ python tools/provision.py --help
 ```
 
 - `tools/observe.py`는 기본적으로 모든 응답(ACK 포함)을 보내지 않는 수신 전용이다. 로그는 `captures/`에 남으며 Git에서 제외된다.
-- `tools/respond.py`는 장치 이벤트 ACK와 `0001`/`0003` 시간 응답만 보낸다. `0101`~`0115` 제어 명령은 보내지 않는다. 실기 실행은 G2 승인 후 한다.
+- `tools/respond.py`는 장치 이벤트 ACK, `0003` 시간 응답, `0001` 프로파일별 응답(NCTR-60WIFI 후보=빈 ACK)만 보낸다. `0101`~`0115` 제어 명령은 보내지 않는다.
 - `tools/provision.py`는 실제 전송 시 `192.168.200.0/24` 대역의 PC 주소를 확인하고, 마스킹된 계획을 보여 준 뒤 `SEND`를 입력해야만 UDP 데이터그램을 한 번 보낸다. Wi-Fi 암호는 콘솔 입력만 받고 저장하지 않는다. V2에서 실기 대상으로 1회 실행해 성공했다.
 
 ## 안전·보안 규칙

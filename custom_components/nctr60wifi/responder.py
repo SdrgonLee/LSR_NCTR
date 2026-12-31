@@ -2,10 +2,12 @@
 
 Transmits only:
 
-- time reply to ``0001`` identity (Length field 11, Token + 8-byte time body);
-- time reply to empty ``0003`` keepalive;
 - empty ACK (same ID and Token, Length 2) for device events ``0x0100``..``0x01FE``
-  and the ``01FF`` state report.
+  and the ``01FF`` state report;
+- ``0001`` identity: profile-driven.  NCTR-200 reference -> time reply
+  (Length field 11, Token + 8-byte time body); NCTR-60WIFI candidate -> empty
+  ACK (observed in V3, 2026-12-31);
+- time reply to empty ``0003`` keepalive.
 
 It never sends ``0101``-``0115`` commands or any other server-to-device
 message.  ``0002`` pair-code requests are recorded and not answered.
@@ -70,6 +72,7 @@ class ResponderStats:
     rejected: int = 0
     frames_rx: int = 0
     acks_sent: int = 0
+    identity_acks: int = 0
     identity_replies: int = 0
     keepalive_replies: int = 0
     novel_events: int = 0
@@ -112,6 +115,7 @@ class MinimalResponder:
         allow_network: str | None = None,
         echo: Callable[[str], None] | None = None,
         now: Callable[[], datetime] | None = None,
+        time_reply_declared_length: int | None = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -120,6 +124,13 @@ class MinimalResponder:
             ipaddress.ip_network(allow_network, strict=False) if allow_network else None
         )
         self._now: Callable[[], datetime] = now or datetime.now
+        if time_reply_declared_length is not None and not 2 <= time_reply_declared_length <= 0xFFFF:
+            raise ValueError("time reply declared length must be 2..65535")
+        self.time_reply_declared_length = (
+            profile.time_reply_declared_length
+            if time_reply_declared_length is None
+            else time_reply_declared_length
+        )
         self._log_path = Path(log_path)
         self._log_path.parent.mkdir(parents=True, exist_ok=True)
         self._stream: TextIO = self._log_path.open("a", encoding="utf-8", buffering=1)
@@ -150,6 +161,7 @@ class MinimalResponder:
                 "profile": self.profile.key,
                 "evidence": self.profile.evidence,
                 "mode": "minimal_responder",
+                "time_reply_declared_length": self.time_reply_declared_length,
             }
         )
 
@@ -306,8 +318,12 @@ class MinimalResponder:
 
         if mid == m.MID_IDENTITY:
             if len(body) == self.profile.identity_length:
-                self._send_time_reply(conn, m.MID_IDENTITY, frame.token)
-                self.stats.identity_replies += 1
+                if self.profile.identity_reply == "ack":
+                    self._send_ack(conn, frame)
+                    self.stats.identity_acks += 1
+                else:
+                    self._send_time_reply(conn, m.MID_IDENTITY, frame.token)
+                    self.stats.identity_replies += 1
             else:
                 self._echo_line(
                     f"identity length {len(body)} != {self.profile.identity_length}; no reply"
@@ -317,11 +333,14 @@ class MinimalResponder:
                 self._send_time_reply(conn, m.MID_KEEPALIVE, frame.token)
                 self.stats.keepalive_replies += 1
         elif EVENT_ACK_MIN <= mid <= EVENT_ACK_MAX or mid == m.MID_STATE:
-            self._send(conn, mid, frame.token, kind="ack")
-            self.stats.acks_sent += 1
+            self._send_ack(conn, frame)
         elif mid == m.MID_PAIR_CODE:
             self._write({"ts": local_timestamp(), "event": "pair_code_request", "conn": conn.conn})
             self._echo_line(f"pair_code_request conn={conn.conn} (not answered)")
+
+    def _send_ack(self, conn: _Connection, frame: Frame) -> None:
+        self._send(conn, frame.mid, frame.token, kind="ack")
+        self.stats.acks_sent += 1
 
     def _send_time_reply(self, conn: _Connection, mid: int, token: bytes) -> None:
         self._send(
@@ -329,7 +348,7 @@ class MinimalResponder:
             mid,
             token,
             time_reply_body(self._now()),
-            declared_length=self.profile.time_reply_declared_length,
+            declared_length=self.time_reply_declared_length,
             kind="time_reply",
         )
 

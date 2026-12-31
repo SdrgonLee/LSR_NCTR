@@ -17,9 +17,9 @@ def make_state_body() -> bytearray:
     body[0] = 0x82
     body[10] = 35
     body[14] = 45
-    body[15] = 60
     body[16] = 22
     body[32] = 24
+    body[49] = 40  # NCTR-60WIFI candidate: hot water target
     body[62] = 2
     return body
 
@@ -33,12 +33,18 @@ class StateParsingTests(unittest.TestCase):
                 flags=0x82,
                 heating_water_current=35,
                 ondol_target=45,
-                hot_water_target=60,
+                hot_water_target=40,
                 room_current=22,
                 room_target=24,
                 burner_level=2,
             ),
         )
+
+    def test_reference_profile_keeps_its_own_hot_water_offset(self) -> None:
+        body = make_state_body()
+        body[15] = 60
+        report = m.parse_state(NCTR200_REFERENCE, bytes(body))
+        self.assertEqual(report.hot_water_target, 60)
 
     def test_parse_state_rejects_other_lengths(self) -> None:
         self.assertIsNone(m.parse_state(NCTR60WIFI_CANDIDATE, b"\x00" * 102))
@@ -159,14 +165,22 @@ class ProfileTests(unittest.TestCase):
         self.assertIs(NCTR200_REFERENCE.saving_mode_supported, False)
         self.assertIsNone(NCTR60WIFI_CANDIDATE.saving_mode_supported)
         self.assertNotEqual(NCTR200_REFERENCE.key, NCTR60WIFI_CANDIDATE.key)
+        self.assertEqual(NCTR200_REFERENCE.identity_reply, "time_reply")
+        self.assertEqual(NCTR60WIFI_CANDIDATE.identity_reply, "ack")
 
-    def test_candidate_starts_as_reference_copy(self) -> None:
-        for name in ("identity_length", "time_reply_declared_length", "state", "ranges"):
+    def test_candidate_matches_verified_v3_evidence(self) -> None:
+        for name in ("identity_length", "time_reply_declared_length", "ranges"):
             with self.subTest(name=name):
                 self.assertEqual(
                     getattr(NCTR60WIFI_CANDIDATE, name),
                     getattr(NCTR200_REFERENCE, name),
                 )
+        state = NCTR60WIFI_CANDIDATE.state
+        self.assertEqual(state.length, 103)
+        self.assertEqual(state.room_current, 16)
+        self.assertEqual(state.room_target, 32)
+        self.assertEqual(state.hot_water_target, 49)
+        self.assertEqual(NCTR200_REFERENCE.state.hot_water_target, 15)
         self.assertEqual(dict(NCTR60WIFI_CANDIDATE.status_modes), dict(NCTR200_REFERENCE.status_modes))
 
 

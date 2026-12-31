@@ -52,7 +52,7 @@ custom_components/nctr60wifi/
 ├─ messages.py   # 메시지 ID, 프로필 기반 01FF 파싱, 명령 본문 생성·검증 (I/O 없음)
 ├─ provision.py  # 설정 AP 프로비저닝 계획(검증·마스킹·페이로드) + 단발 UDP 전송 함수
 ├─ observer.py   # 수신 전용 TCP 관찰자(JSONL 비식별 로그)
-├─ responder.py  # V3 최소 응답기: ACK + 0001/0003 시간 응답만 (제어 명령 없음)
+├─ responder.py  # V3 최소 응답기: ACK + 0003 시간 응답, 0001은 프로파일별 응답 (제어 명령 없음)
 └─ [V4 예정] __init__.py, manifest.json, config_flow.py, hub.py, climate.py, sensor.py, ...
 tools/
 ├─ observe.py    # 관찰자 CLI
@@ -73,7 +73,7 @@ tools/
 - **config flow**: 수신 주소(기본 `0.0.0.0`), 포트(기본 20000), 허용 클라이언트 CIDR(기본 HA LAN 대역, 조절기가 속한 같은 LAN 대역으로 좁힘). 프로비저닝에 넣을 서버 주소 `http://nas.<HA_IP>.nip.io`를 보여 준다. Wi-Fi 프로비저닝은 HA가 아니라 PC 도구로 안내한다.
 - **TCP hub** (V4는 읽기 전용, V5에서 명령 추가):
   - 새 연결이 오면 이전 세션을 교체. 허용 대역 밖 연결 거부.
-  - `0001` 수신 시 시간 응답(Length 11), `0003` 수신 시 시간 응답.
+  - `0001` 수신 시 프로파일별 응답(60WIFI는 빈 ACK; NCTR-200 참고는 시간 응답 Length 11), `0003` 수신 시 시간 응답.
   - 장치 이벤트(`0100`~`01FE`, `01FF`)에 ACK. 모르는 이벤트도 ACK하고 기록.
   - `01FF` 약 5분 주기와 이벤트로 상태 갱신. 15분 이상 보고가 없으면 사용 불가 처리(참고 통합 기준).
   - 상태 재개(`0001` 없는 `01FF`), 침묵 연결 타임아웃.

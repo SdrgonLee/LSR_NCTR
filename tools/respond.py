@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Minimal V3 NCTR responder (Gate G2).
 
-Listens on TCP (default 0.0.0.0:20000) and transmits only:
+Listens on TCP (default 0.0.0.0:20000) and transmits only protocol replies:
 
-- time replies to 0001 identity and empty 0003 keepalive;
-- empty ACKs for device events 0x0100..0x01FE.
+- 0001 identity: empty ACK for the NCTR-60WIFI candidate profile; time reply
+  for the NCTR-200 reference profile (profile-driven);
+- time reply to empty 0003;
+- empty ACKs for device events 0x0100..0x01FE and 01FF.
 
 It never sends 0101-0115 control commands.  Pair-code requests (0002) are
 logged and not answered.
@@ -32,8 +34,8 @@ from custom_components.nctr60wifi.responder import MinimalResponder  # noqa: E40
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "NCTR V3 최소 응답기. 장치 이벤트에 ACK하고 0001/0003에 시간 응답만 보냅니다. "
-            "0101~0115 제어 명령은 보내지 않습니다."
+            "NCTR V3 최소 응답기. 장치 이벤트에 ACK하고 0003에 시간 응답, 0001에는 프로파일별 "
+            "응답(60WIFI 후보=빈 ACK, 200 참고=시간 응답)만 보냅니다. 0101~0115 제어 명령은 보내지 않습니다."
         )
     )
     parser.add_argument("--host", default="0.0.0.0", help="수신 주소(기본 0.0.0.0)")
@@ -54,6 +56,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="JSONL 로그 경로(기본 captures/respond-<시각>.jsonl)",
     )
+    parser.add_argument(
+        "--time-reply-length",
+        type=int,
+        metavar="LEN",
+        help="시간 응답(0003, 참고 프로파일의 0001)의 Length 필드 값 강제 지정(진단용, 기본 프로파일 값)",
+    )
     return parser
 
 
@@ -70,7 +78,7 @@ async def _run(responder: MinimalResponder, out: Path) -> None:
     )
     print(f"로그 파일: {out}", flush=True)
     print(
-        "전송 범위: ACK + 0001/0003 시간 응답만. 제어 명령(0101~0115)은 보내지 않습니다. 종료: Ctrl+C",
+        "전송 범위: ACK + 0003 시간 응답(+ 프로파일별 0001 응답). 제어 명령(0101~0115)은 보내지 않습니다. 종료: Ctrl+C",
         flush=True,
     )
     try:
@@ -98,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
             profile,
             allow_network=args.allow,
             echo=echo_stdout,
+            time_reply_declared_length=args.time_reply_length,
         )
     except (OSError, ValueError) as err:
         print(f"오류: {err}", file=sys.stderr)

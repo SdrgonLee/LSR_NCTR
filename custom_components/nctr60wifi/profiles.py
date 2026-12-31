@@ -60,6 +60,9 @@ class ProtocolProfile:
     evidence: str  # REFERENCE or CANDIDATE
     source_note: str
     identity_length: int = 8
+    # NCTR-200: server answers 0001 with a time reply.  NCTR-60WIFI (V3
+    # observation, 2026-12-31): controller only advances after an empty ACK.
+    identity_reply: str = "time_reply"  # "time_reply" or "ack"
     time_reply_declared_length: int = 11
     state: StateLayout = StateLayout()
     ranges: Ranges = Ranges()
@@ -85,10 +88,16 @@ NCTR60WIFI_CANDIDATE = replace(
     model="NCTR-60WIFI",
     evidence=CANDIDATE,
     source_note=(
-        "Copy of the NCTR-200 reference formats. V2 (2026-12-31) confirmed local "
-        "provisioning and the 0001 identity frame (Length 10, Body 8B) only; "
-        "all other formats remain unverified on NCTR-60WIFI."
+        "Starts from the NCTR-200 reference formats. V2/V3 (2026-12-31) confirmed "
+        "local provisioning, the 0001 identity frame (Length 10, Body 8B), an empty "
+        "ACK reply to 0001, 01FF length 103, and 01FF offsets 16 (room current), "
+        "32 (room target) and 49 (hot water target) against the LCD. Other offsets "
+        "and formats remain unverified or differ from NCTR-200."
     ),
+    identity_reply="ack",
+    # NCTR-60WIFI evidence: hot water target 40C appears at offset 49, not 15.
+    # Other offsets are kept from NCTR-200 as unverified candidates for now.
+    state=StateLayout(hot_water_target=49),
     saving_mode_supported=None,
 )
 
