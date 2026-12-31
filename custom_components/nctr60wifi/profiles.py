@@ -85,8 +85,9 @@ NCTR60WIFI_CANDIDATE = replace(
     model="NCTR-60WIFI",
     evidence=CANDIDATE,
     source_note=(
-        "Copy of the NCTR-200 reference formats as an untested hypothesis; "
-        "update from NCTR-60WIFI observations (docs/verification-plan.md)."
+        "Copy of the NCTR-200 reference formats. V2 (2026-12-31) confirmed local "
+        "provisioning and the 0001 identity frame (Length 10, Body 8B) only; "
+        "all other formats remain unverified on NCTR-60WIFI."
     ),
     saving_mode_supported=None,
 )

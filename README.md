@@ -4,11 +4,12 @@
 
 ## 현재 상태 (2026-12-31)
 
-- NCTR-60WIFI는 구매 후 **설치·앱 연동 전**이며, 실기 통신은 아직 한 번도 관찰하지 않았다.
-- 이 저장소에는 조사 문서, 검증 계획, Home Assistant 비의존 프로토콜 코어, PC용 수신 전용 관찰 도구와 프로비저닝 도구가 있다.
-- HA 커스텀 통합(`manifest.json`, config flow, 엔티티, TCP hub)은 **아직 없다**. HA 라이브 설정 변경·재시작·실기기 접촉은 하지 않았다.
+- NCTR-60WIFI는 설치·공식 앱 설정·등록을 마쳤다.
+- **V2 완료(2026-12-31)**: 로컬 프로비저닝으로 조절기가 PC의 TCP 20000에 접속했고, 첫 프레임 `0001`(Length 10, Body 8B)을 확인했다. 자세한 내용은 [docs/field-log.md](docs/field-log.md).
+- V3 최소 응답기(`responder.py`, `tools/respond.py`)를 구현하고 오프라인 시험을 마쳤다. 실기 조절기에 대한 전송은 G2 승인 후 진행한다.
+- HA 커스텀 통합(`manifest.json`, config flow, 엔티티, TCP hub)은 **아직 없다**.
 - **아직 HA/HACS에서 설치할 수 없다.** `custom_components/nctr60wifi`에 `manifest.json`이 없어 Home Assistant가 통합으로 로드하지 않는다. V3(프로토콜 검증) 통과 후 V4에서 HA 계층을 추가한다.
-- NCTR-60WIFI 프로토콜은 참고 프로젝트 `Local_nctr200`(NCTR-200 실측)과 공유 앱 분석에 근거한 **가설**이다. `docs/verification-plan.md`의 V2·V3 관찰로 확인하기 전에는 맞다고 가정하지 않는다.
+- NCTR-60WIFI 프로토콜은 참고 프로젝트 `Local_nctr200`(NCTR-200 실측)과 공유 앱 분석에 근거한 **가설**이다. V2로 확인된 부분 외에는 V3 이후 관찰 전까지 맞다고 가정하지 않는다.
 - **배치 결정**: 조절기는 별도 IoT 대역이 아니라 HA·관찰서버와 같은 2.4GHz LAN에 연결한다. 서브넷 간 라우팅·방화벽 규칙 없이 조절기→HA/관찰서버 TCP 20000 경로가 성립한다.
 
 ## 핵심 판단
@@ -29,15 +30,18 @@ LSR_NCTR/
 │  ├─ protocol.md           # 프로토콜 기준값(NCTR-200)과 NCTR-60WIFI 미확인 항목(U1~U14)
 │  ├─ verification-plan.md  # V0~V6 실기 검증 절차, 승인 게이트, 통과·중단 기준, 복구
 │  ├─ architecture.md       # 아키텍처 후보 비교와 권장안, 모듈 경계
-│  └─ device-checklist.md   # 사용자가 준비할 것과 당일 절차
+│  ├─ device-checklist.md   # 사용자가 준비할 것과 당일 절차
+│  └─ field-log.md          # 비식별화한 실기 관찰 기록
 ├─ custom_components/nctr60wifi/   # HA 비의존 프로토콜 코어 (아직 HA 통합 아님)
 │  ├─ protocol.py           # 프레임 인코딩·스트림 디코더, 시간 응답 본문
 │  ├─ profiles.py           # NCTR-200 기준 프로필 / NCTR-60WIFI 미검증 후보 프로필
 │  ├─ messages.py           # 메시지 ID, 상태 보고 해석, 명령 본문 생성
 │  ├─ provision.py          # krb_set AT 명령 계획 생성·검증, 단발 UDP 전송
-│  └─ observer.py           # 수신 전용 TCP 관찰자(JSONL, 식별자 비식별화)
+│  ├─ observer.py           # 수신 전용 TCP 관찰자(JSONL, 식별자 비식별화)
+│  └─ responder.py          # V3 최소 응답기(ACK + 0001/0003 시간 응답만, 제어 명령 없음)
 ├─ tools/
 │  ├─ observe.py            # 관찰자 CLI
+│  ├─ respond.py            # V3 최소 응답기 CLI
 │  └─ provision.py          # 프로비저닝 CLI (SEND 확인 + 192.168.200.0/24 확인 필수)
 └─ tests/                   # 표준 라이브러리 unittest (모의·루프백만, 실기 접속 없음)
 ```
@@ -51,11 +55,13 @@ Python 3.11 이상, 표준 라이브러리만 사용한다.
 ```powershell
 python -m unittest discover -s tests -t . -v
 python tools/observe.py --help
+python tools/respond.py --help
 python tools/provision.py --help
 ```
 
 - `tools/observe.py`는 기본적으로 모든 응답(ACK 포함)을 보내지 않는 수신 전용이다. 로그는 `captures/`에 남으며 Git에서 제외된다.
-- `tools/provision.py`는 실제 전송 시 `192.168.200.0/24` 대역의 PC 주소를 확인하고, 마스킹된 계획을 보여 준 뒤 `SEND`를 입력해야만 UDP 데이터그램을 한 번 보낸다. Wi-Fi 암호는 콘솔 입력만 받고 저장하지 않는다. 현재까지 실기 대상으로 실행하지 않았다.
+- `tools/respond.py`는 장치 이벤트 ACK와 `0001`/`0003` 시간 응답만 보낸다. `0101`~`0115` 제어 명령은 보내지 않는다. 실기 실행은 G2 승인 후 한다.
+- `tools/provision.py`는 실제 전송 시 `192.168.200.0/24` 대역의 PC 주소를 확인하고, 마스킹된 계획을 보여 준 뒤 `SEND`를 입력해야만 UDP 데이터그램을 한 번 보낸다. Wi-Fi 암호는 콘솔 입력만 받고 저장하지 않는다. V2에서 실기 대상으로 1회 실행해 성공했다.
 
 ## 안전·보안 규칙
 
@@ -70,6 +76,7 @@ python tools/provision.py --help
 - [docs/verification-plan.md](docs/verification-plan.md) — 실기 검증 절차와 승인 게이트
 - [docs/architecture.md](docs/architecture.md) — 아키텍처 비교, 권장안, 모듈 경계
 - [docs/device-checklist.md](docs/device-checklist.md) — 사용자 준비물과 체크리스트
+- [docs/field-log.md](docs/field-log.md) — 비식별화한 실기 관찰 기록
 
 ## 참고 자료
 

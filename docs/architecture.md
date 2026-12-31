@@ -51,10 +51,12 @@ custom_components/nctr60wifi/
 ├─ profiles.py   # 모델별 선언 데이터: NCTR200_REFERENCE(참고 실측) / NCTR60WIFI_CANDIDATE(미검증 가설)
 ├─ messages.py   # 메시지 ID, 프로필 기반 01FF 파싱, 명령 본문 생성·검증 (I/O 없음)
 ├─ provision.py  # 설정 AP 프로비저닝 계획(검증·마스킹·페이로드) + 단발 UDP 전송 함수
-├─ observer.py   # 수신 전용 TCP 관찰자(JSONL 비식별 로그) + (V3에서) 최소 응답기 예정
+├─ observer.py   # 수신 전용 TCP 관찰자(JSONL 비식별 로그)
+├─ responder.py  # V3 최소 응답기: ACK + 0001/0003 시간 응답만 (제어 명령 없음)
 └─ [V4 예정] __init__.py, manifest.json, config_flow.py, hub.py, climate.py, sensor.py, ...
 tools/
 ├─ observe.py    # 관찰자 CLI
+├─ respond.py    # 최소 응답기 CLI
 └─ provision.py  # 프로비저닝 CLI (SEND 확인·설정 AP 대역 확인 필수, 암호 콘솔 입력만)
 ```
 
