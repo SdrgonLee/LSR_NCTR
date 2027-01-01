@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "NCTR-60WIFI local server",
-        "description": "Home Assistant starts listening for the controller once you submit. The controller does not need to be connected yet.\n\nNext, point the controller at this server with the PC provisioning tool: server `{server}`, port {port}. Set the controller's 2.4 GHz Wi-Fi in the same LAN as Home Assistant. See the README and docs/verification-plan.md.\n\nThis release is read-only: it shows state sensors and does not send control commands.",
+        "description": "Home Assistant starts listening for the controller once you submit. The controller does not need to be connected yet.\n\nNext, point the controller at this server with the PC provisioning tool: server `{server}`, port {port}. Set the controller's 2.4 GHz Wi-Fi in the same LAN as Home Assistant. See the README and docs/verification-plan.md.\n\nThis integration also controls the controller: each command is sent once and is never retried automatically. Use it only with the verified NCTR-60WIFI controller.",
         "data": {
           "allowed_client": "Allowed client (optional)",
           "port": "Port",
@@ -377,6 +377,9 @@
     },
     "reservation_unknown": {
       "message": "Set the reservation stop time and run time first."
+    },
+    "schedule_clear_incomplete": {
+      "message": "The schedule was cleared, but returning to indoor heating failed: {error}"
     }
   },
   "services": {

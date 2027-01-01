@@ -42,6 +42,8 @@ class FrameEncodingTests(unittest.TestCase):
             pack_frame(0x0001, b"\x00\x00", b"", declared_length=1)
         with self.assertRaises(ValueError):
             pack_frame(0x0001, b"\x00\x00", b"", declared_length=0x10000)
+        with self.assertRaises(TypeError):
+            pack_frame(0x0001, b"\x00\x00", "not bytes")  # type: ignore[arg-type]
 
     def test_time_reply_keeps_declared_length_quirk(self) -> None:
         raw = pack_time_reply(0x0001, b"\x9d\xd5", datetime(2026, 11, 23, 0, 52, 3, 404000))

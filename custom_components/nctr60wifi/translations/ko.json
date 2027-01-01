@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "NCTR-60WIFI 로컬 서버",
-        "description": "제출하면 Home Assistant가 조절기 접속을 기다리는 TCP 서버를 시작합니다. 조절기가 아직 연결되어 있지 않아도 됩니다.\n\n다음으로 PC 프로비저닝 도구로 조절기의 서버 주소를 `{server}`, 포트 {port}로 맞춥니다. 조절기의 2.4GHz Wi-Fi는 Home Assistant와 같은 LAN이어야 합니다. 자세한 절차는 README와 docs/verification-plan.md를 보십시오.\n\n이 버전은 읽기 전용입니다. 상태 센서만 표시하고 제어 명령은 보내지 않습니다.",
+        "description": "제출하면 Home Assistant가 조절기 접속을 기다리는 TCP 서버를 시작합니다. 조절기가 아직 연결되어 있지 않아도 됩니다.\n\n다음으로 PC 프로비저닝 도구로 조절기의 서버 주소를 `{server}`, 포트 {port}로 맞춥니다. 조절기의 2.4GHz Wi-Fi는 Home Assistant와 같은 LAN이어야 합니다. 자세한 절차는 README와 docs/verification-plan.md를 보십시오.\n\n이 통합은 조절기 제어도 지원합니다. 각 명령은 한 번만 전송되며 자동으로 재시도하지 않습니다. 실기 검증을 마친 NCTR-60WIFI 조절기에서만 사용하십시오.",
         "data": {
           "allowed_client": "허용할 클라이언트(선택)",
           "port": "포트",
@@ -377,6 +377,9 @@
     },
     "reservation_unknown": {
       "message": "예약 정지 시간과 가동 시간을 먼저 설정하십시오."
+    },
+    "schedule_clear_incomplete": {
+      "message": "예약은 삭제했지만 실내난방 복귀에 실패했습니다: {error}"
     }
   },
   "services": {

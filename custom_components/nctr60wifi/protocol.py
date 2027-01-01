@@ -67,7 +67,7 @@ def pack_frame(
     if not isinstance(token, (bytes, bytearray, memoryview)) or len(token) != 2:
         raise ValueError("token must be exactly 2 bytes")
     if not isinstance(body, (bytes, bytearray, memoryview)):
-        raise ValueError("body must be bytes")
+        raise TypeError("body must be bytes")
     body = bytes(body)
     length = len(body) + 2 if declared_length is None else declared_length
     if not MIN_DECLARED_LENGTH <= length <= MAX_DECLARED_LENGTH:

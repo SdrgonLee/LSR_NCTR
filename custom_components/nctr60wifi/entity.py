@@ -18,6 +18,7 @@ from .hub import (
     NctrHub,
     NotReadyError,
     ReservationUnknownError,
+    ScheduleClearIncompleteError,
 )
 
 
@@ -56,6 +57,12 @@ class NctrEntity(Entity):
         except ReservationUnknownError as err:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="reservation_unknown"
+            ) from err
+        except ScheduleClearIncompleteError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="schedule_clear_incomplete",
+                translation_placeholders={"error": str(err)},
             ) from err
         except NotReadyError as err:
             raise HomeAssistantError(

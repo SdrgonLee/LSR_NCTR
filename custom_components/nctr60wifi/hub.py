@@ -61,11 +61,16 @@ class ReservationUnknownError(NctrError):
     """Reservation mode was selected before its stop/run values are known."""
 
 
+class ScheduleClearIncompleteError(NctrError):
+    """The schedule was cleared, but returning to indoor heating failed."""
+
+
 @dataclass
 class _Pending:
     mid: int
     token: bytes
     future: asyncio.Future[None]
+    session: _Session
     power_on: bool = False
 
 
@@ -173,6 +178,7 @@ class _Session:
             return f"connection_error: {err}"
         finally:
             self.close()
+            self.hub._fail_pending(self)
 
 
 class NctrHub:
@@ -218,6 +224,7 @@ class NctrHub:
         _LOGGER.info("Listening for the NCTR-60WIFI controller on %s:%s", self.host, self.port)
 
     async def async_stop(self) -> None:
+        self._fail_pending()
         if self._server is not None:
             self._server.close()
         if self._session is not None:
@@ -300,7 +307,9 @@ class NctrHub:
             task.add_done_callback(self._tasks.discard)
         if self._session is not None and not self._session.closed:
             _LOGGER.info("New controller connection from %s replaces the old one", peer)
-            self._session.close()
+            previous_session = self._session
+            previous_session.close()
+            self._fail_pending(previous_session)
         session = _Session(self, reader, writer, peer)
         self._session = session
         self.peer = peer
@@ -312,7 +321,7 @@ class NctrHub:
         self.stats.last_disconnect = reason
         _LOGGER.info("Controller connection from %s ended: %s", peer, reason)
         if self._session is session:
-            self._fail_pending()
+            self._fail_pending(session)
             self._session = None
             self._notify()
 
@@ -417,6 +426,7 @@ class NctrHub:
                 self._set_mode(m.MODE_AWAY)
             elif mid == m.MID_BATH:
                 s.power_on, s.overlay = True, m.OVERLAY_BATH
+                s.hot_water_target = body[4]
             elif mid == m.MID_HOT_WATER_ONLY:
                 s.power_on, s.overlay = True, m.OVERLAY_HOT_WATER_ONLY
                 s.hot_water_target = body[4]
@@ -431,6 +441,7 @@ class NctrHub:
                 stop, run = body[4], body[5]
                 if 1 <= stop <= 24 and 10 <= run <= 90:
                     s.reservation = (stop, run)
+                    self._reservation_draft = [None, None]
                     self._set_mode(m.MODE_RESERVATION)
                 else:
                     self._unknown(mid, body)
@@ -486,9 +497,13 @@ class NctrHub:
             if pending is None or pending.token != token:
                 return token
 
-    def _fail_pending(self) -> None:
+    def _fail_pending(self, session: _Session | None = None) -> None:
         pending = self._pending
-        if pending is not None and not pending.future.done():
+        if pending is None:
+            return
+        if session is not None and pending.session is not session:
+            return
+        if not pending.future.done():
             pending.future.set_exception(NotReadyError("connection closed before the ACK"))
 
     async def _command(
@@ -505,7 +520,7 @@ class NctrHub:
                 raise NotReadyError("the controller is not connected or has not reported yet")
             token = self._new_token()
             future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-            self._pending = _Pending(mid, token, future, power_on)
+            self._pending = _Pending(mid, token, future, session, power_on)
             try:
                 session.send(mid, token, body)
                 await session.writer.drain()
@@ -591,7 +606,12 @@ class NctrHub:
             # 0107 switches the controller into 24-hour reservation mode even
             # when the schedule is cleared; return to indoor heating as part
             # of "off" so the LCD and mode do not stay on 24-hour reservation.
-            await self.async_set_room_target(room_target)
+            try:
+                await self.async_set_room_target(room_target)
+            except (NctrError, ValueError) as err:
+                raise ScheduleClearIncompleteError(
+                    f"returning to room heating failed: {err}"
+                ) from err
 
     async def async_select_hot_water_only(self) -> None:
         target = self.state.hot_water_target

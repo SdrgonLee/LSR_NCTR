@@ -5,7 +5,6 @@ import contextlib
 import ipaddress
 import unittest
 from datetime import datetime
-
 from unittest.mock import patch
 
 from custom_components.nctr60wifi import hub as hub_module
@@ -15,8 +14,14 @@ from custom_components.nctr60wifi.hub import (
     NctrHub,
     NotReadyError,
     ReservationUnknownError,
+    ScheduleClearIncompleteError,
 )
-from custom_components.nctr60wifi.protocol import Frame, FrameDecoder, pack_frame, pack_time_reply
+from custom_components.nctr60wifi.protocol import (
+    Frame,
+    FrameDecoder,
+    pack_frame,
+    pack_time_reply,
+)
 
 FIXED_NOW = datetime(2026, 12, 31, 10, 37, 29, 674000)
 
@@ -380,6 +385,70 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             await self.hub.async_set_reservation_value(0, 0)
         with self.assertRaises(ValueError):
             await self.hub.async_set_reservation_value(1, 91)
+
+    async def test_bath_event_updates_hot_water_target(self) -> None:
+        token = b"\x20\x01"
+        self.writer.write(
+            pack_frame(0x0105, token, bytes.fromhex("000000003c00"))
+        )
+        await self.writer.drain()
+        ack = await asyncio.wait_for(self.reader.readexactly(6), 1.0)
+        self.assertEqual(ack, pack_frame(0x0105, token))
+        self.assertEqual(self.hub.state.overlay, "bath")
+        self.assertEqual(self.hub.state.hot_water_target, 60)
+
+    async def test_reservation_event_clears_stale_draft(self) -> None:
+        await self.hub.async_set_reservation_value(0, 3)
+        await self.hub.async_set_reservation_value(1, 15)
+        token = b"\x20\x02"
+        self.writer.write(
+            pack_frame(0x0108, token, bytes.fromhex("010000000514"))
+        )
+        await self.writer.drain()
+        ack = await asyncio.wait_for(self.reader.readexactly(6), 1.0)
+        self.assertEqual(ack, pack_frame(0x0108, token))
+        self.assertEqual(self.hub.state.reservation, (5, 20))
+        self.assertEqual(self.hub.reservation_value(0), 5)
+        self.assertEqual(self.hub.reservation_value(1), 20)
+
+    async def test_pending_command_fails_when_connection_replaced(self) -> None:
+        task = asyncio.create_task(self.hub.async_set_power(False))
+        frame = await read_frame(self.reader)
+        self.assertEqual(frame.mid, 0x0101)
+        _reader2, writer2 = await asyncio.open_connection(
+            "127.0.0.1", self.hub.bound_port
+        )
+        try:
+            with self.assertRaises(NotReadyError):
+                await asyncio.wait_for(task, 1.0)
+            self.assertIsNone(self.hub._pending)
+        finally:
+            writer2.close()
+            with contextlib.suppress(Exception):
+                await writer2.wait_closed()
+
+    async def test_pending_command_fails_on_stop(self) -> None:
+        task = asyncio.create_task(self.hub.async_set_power(False))
+        frame = await read_frame(self.reader)
+        self.assertEqual(frame.mid, 0x0101)
+        await self.hub.async_stop()
+        with self.assertRaises(NotReadyError):
+            await asyncio.wait_for(task, 1.0)
+        self.assertIsNone(self.hub._pending)
+
+    async def test_schedule_clear_reports_partial_failure(self) -> None:
+        with patch.object(hub_module, "ACK_TIMEOUT", 0.1):
+            task = asyncio.create_task(self.hub.async_set_schedule("off"))
+            clear = await read_frame(self.reader)
+            self.assertEqual(clear.mid, 0x0107)
+            self.writer.write(pack_frame(clear.mid, clear.token))
+            await self.writer.drain()
+            restore = await read_frame(self.reader)
+            self.assertEqual(restore.mid, 0x0102)
+            with self.assertRaises(ScheduleClearIncompleteError):
+                await task
+        self.assertEqual(self.hub.state.schedule, "off")
+        self.assertIsNone(self.hub._pending)
 
     async def test_heating_water_target_and_schedule(self) -> None:
         await self.run_command(
