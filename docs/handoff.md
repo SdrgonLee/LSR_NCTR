@@ -1,7 +1,7 @@
 # LSR_NCTR 인수인계 — 다른 대화에서 이어서 작업하기
 
 - 최종 갱신: 2027-01-01 (KST)
-- 대상 버전: **0.5.3** (릴리스 `v0.5.3`, 배포·검증 결과는 배포 후 기록)
+- 대상 버전: **0.5.3** (커밋 `8d0e1e4`, 릴리스 `v0.5.3`)
 - 저장소: <https://github.com/SdrgonLee/LSR_NCTR> (branch `main`)
 - 문의·작업 언어: 한국어. 코드·식별자는 영어 유지.
 
@@ -18,15 +18,15 @@
 - 아키텍처: HA 커스텀 통합(`custom_components/nctr60wifi`) + PC 독립 CLI(`tools/`). 애드온 없음.
 - 통합은 HA가 TCP **20000** 서버가 되고 조절기가 클라이언트로 접속하는 구조다.
 - 조절기는 HA와 같은 2.4GHz LAN(`192.168.0.0/24`)에 있다. 별도 IoT 대역·라우팅 없음.
-- HA와 조절기는 현재 정상 연결 상태이며, 2027-01-01 09:20 KST경 **0.5.2** 배포·HA 재시작 후 재연결을 확인했다.
+- HA와 조절기는 현재 정상 연결 상태이며, 2027-01-01 14:35 KST경 **0.5.3** Marketplace 업데이트·HA 재시작 후 재연결을 확인했다. 이번 업데이트에서는 실기기 제어 명령을 보내지 않았다.
 
-### 최신 확인 상태 (2027-01-01 09:21 KST 무렵, 0.5.2 배포 직후)
+### 최신 확인 상태 (2027-01-01 14:36 KST 무렵, 0.5.3 배포 직후)
 
-- `climate.nctr_60wifi`: `heat`, preset `room`, 현재 24 / 설정 24
+- `climate.nctr_60wifi`: `heat`, preset `room`, 현재 25 / 설정 24
 - `number.nctr_60wifi_heating_water_target_temperature`: 50 (`01FF[48]`로 확인된 값)
 - `number.nctr_60wifi_hot_water_target_temperature`: 40
-- `sensor.nctr_60wifi_heating_water_temperature`: 40~45 범위 변동
-- 전원 ON, 실내난방(`room`), 연결 `on`
+- `sensor.nctr_60wifi_heating_water_temperature`: 36(배포 직후 관측, 변동 값)
+- 전원 ON, 실내난방(`room`), 연결 `on`, `state_flags=81`, `unknown_events={}`
 - 기기의 24시간 예약 데이터는 0.5.1에서 `off`로 삭제했고 실내난방으로 복귀했다.
   - HA `climate`의 `schedule` 속성은 재시작 직후 `null`이다. `0107` 보고가 없으면 값이 없고,
     현재 별도 영속화하지 않는다(아래 6절 참고).
@@ -207,6 +207,13 @@ python -W error::ResourceWarning -m unittest discover -s tests -t .
 - 프로비저닝이 필요하면 `docs/verification-plan.md` 10절과 `tools/provision.py` 절차를 따른다.
   조절기 AP 모드(`krb_set`)와 PC 2.4GHz 연결이 필요하며, Wi-Fi 비밀번호는 콘솔 입력만 사용한다.
   현재는 재프로비저닝이 필요 없는 정상 연결 상태다.
+
+### 0.5.3 배포 기록 (2027-01-01)
+
+- 커밋 `8d0e1e4`, 릴리스 `v0.5.3`: <https://github.com/SdrgonLee/LSR_NCTR/releases/tag/v0.5.3>
+- Marketplace 저장소 새로고침·설치 후 `pending-restart` 확인 → HA 재시작 → API 복구, `nctr60wifi` 엔트리 `loaded`, `binary_sensor.nctr_60wifi_connection=on` 확인.
+- HA에 설치된 `manifest.json` 버전 0.5.3 확인. 실기기 제어 명령은 보내지 않았고 연결 상태·엔티티 상태만 읽었다.
+- 롤백 기준: 직전 릴리스 `v0.5.2`(`89ca591`). Marketplace에서 이전 버전을 선택할 수 없으면 해당 커밋의 `custom_components/nctr60wifi`로 복원 후 HA를 재시작한다.
 
 ## 6. 남은 작업·주의할 함정
 
