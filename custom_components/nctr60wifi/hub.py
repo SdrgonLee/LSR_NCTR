@@ -578,11 +578,20 @@ class NctrHub:
     async def async_set_schedule(self, text: str) -> None:
         slots = m.parse_schedule(text)
         body = m.schedule_body(slots)
+        cleared = not any(slots)
+        room_target = self.state.room_target if cleared else None
+        if cleared and room_target is None:
+            raise NotReadyError("room target is not known yet")
 
         def apply(s: DeviceState) -> None:
             s.schedule = m.slots_to_text(slots)
 
         await self._command(m.MID_SCHEDULE, body, apply)
+        if cleared:
+            # 0107 switches the controller into 24-hour reservation mode even
+            # when the schedule is cleared; return to indoor heating as part
+            # of "off" so the LCD and mode do not stay on 24-hour reservation.
+            await self.async_set_room_target(room_target)
 
     async def async_select_hot_water_only(self) -> None:
         target = self.state.hot_water_target

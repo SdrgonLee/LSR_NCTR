@@ -395,10 +395,18 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.hub.async_set_schedule(text), mid=0x0107, body=expected_body
         )
         self.assertEqual(self.hub.state.schedule, text)
-        await self.run_command(
-            self.hub.async_set_schedule("off"), mid=0x0107, body=m.schedule_body((0,) * 48)
-        )
+        task = asyncio.create_task(self.hub.async_set_schedule("off"))
+        clear = await read_frame(self.reader)
+        self.assertEqual((clear.mid, clear.body), (0x0107, m.schedule_body((0,) * 48)))
+        self.writer.write(pack_frame(clear.mid, clear.token))
+        await self.writer.drain()
+        restore = await read_frame(self.reader)
+        self.assertEqual((restore.mid, restore.body), (0x0102, bytes.fromhex("010000001600")))
+        self.writer.write(pack_frame(restore.mid, restore.token))
+        await self.writer.drain()
+        await asyncio.wait_for(task, 1.0)
         self.assertEqual(self.hub.state.schedule, "off")
+        self.assertEqual(self.hub.state.mode, "room")
         with self.assertRaises(ValueError):
             await self.hub.async_set_schedule("")
 

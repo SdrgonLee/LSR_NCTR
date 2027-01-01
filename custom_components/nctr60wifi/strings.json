@@ -396,11 +396,11 @@
     },
     "set_schedule": {
       "name": "Set 24-hour schedule",
-      "description": "Run during the given ranges every day, in 30-minute steps. Use off to clear the schedule.",
+      "description": "Run during the given ranges every day, in 30-minute steps. Use off to clear the schedule and return to indoor heating.",
       "fields": {
         "schedule": {
           "name": "Schedule",
-          "description": "Comma-separated ranges, for example 00:00-09:00,18:00-24:00. Clear with off."
+          "description": "Comma-separated ranges, for example 00:00-09:00,18:00-24:00. Clear with off (returns to indoor heating)."
         }
       }
     }

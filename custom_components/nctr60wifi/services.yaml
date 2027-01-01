@@ -28,6 +28,6 @@ set_schedule:
   fields:
     schedule:
       required: true
-      example: "00:00-09:00,18:00-24:00 (off: 예약 지우기)"
+      example: "00:00-09:00,18:00-24:00 (off: 예약 지우기·실내난방 복귀)"
       selector:
         text:
