@@ -442,6 +442,22 @@ async def test_v5_control_entities_and_commands(hass: HomeAssistant) -> None:
         )
         assert hass.states.get(climate_id).attributes["schedule"] == schedule_text
 
+        # "off" clears all 48 slots in a single 0107 frame.
+        await run_control(
+            hass,
+            reader,
+            writer,
+            hass.services.async_call(
+                DOMAIN,
+                "set_schedule",
+                {"entity_id": climate_id, "schedule": "off"},
+                blocking=True,
+            ),
+            mid=0x0107,
+            body=b"\x01" + bytes(48),
+        )
+        assert hass.states.get(climate_id).attributes["schedule"] == "off"
+
         # Responses sent to the controller are only ACKs; no extra frames.
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(reader.read(1), timeout=0.25)

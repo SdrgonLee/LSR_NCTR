@@ -190,12 +190,15 @@ def schedule_body(slots: tuple[int, ...]) -> bytes:
 def parse_schedule(text: str) -> tuple[int, ...]:
     """Parse '00:00-09:00,18:00-24:00' into 48 half-hour slots.
 
-    Boundaries must be on :00 or :30.  Empty input is rejected so that an
-    accidental empty value cannot silently clear a schedule.
+    'off' clears every slot.  Boundaries must be on :00 or :30.  Empty input
+    is rejected so that an accidental empty value cannot silently clear a
+    schedule.
     """
     compact = text.replace(" ", "")
+    if compact.lower() == "off":
+        return (0,) * 48
     if not compact:
-        raise ValueError("schedule needs at least one range like 09:00-18:00")
+        raise ValueError("schedule needs 'off' or at least one range like 09:00-18:00")
     slots = [0] * 48
     for part in compact.split(","):
         if not part:

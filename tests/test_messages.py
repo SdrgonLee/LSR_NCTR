@@ -134,6 +134,9 @@ class CommandBodyTests(unittest.TestCase):
 
     def test_schedule_edge_cases(self) -> None:
         self.assertEqual(m.parse_schedule("09:30-10:00"), tuple([0] * 19 + [1] + [0] * 28))
+        self.assertEqual(m.parse_schedule("off"), tuple([0] * 48))
+        self.assertEqual(m.parse_schedule(" OFF "), tuple([0] * 48))
+        self.assertEqual(m.schedule_body(m.parse_schedule("off")), b"\x01" + bytes(48))
         self.assertEqual(m.slots_to_text(tuple([0] * 48)), "off")
         with self.assertRaises(ValueError):
             m.schedule_body(tuple([2] * 48))

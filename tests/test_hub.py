@@ -395,6 +395,10 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             self.hub.async_set_schedule(text), mid=0x0107, body=expected_body
         )
         self.assertEqual(self.hub.state.schedule, text)
+        await self.run_command(
+            self.hub.async_set_schedule("off"), mid=0x0107, body=m.schedule_body((0,) * 48)
+        )
+        self.assertEqual(self.hub.state.schedule, "off")
         with self.assertRaises(ValueError):
             await self.hub.async_set_schedule("")
 
